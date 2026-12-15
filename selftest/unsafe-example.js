@@ -1,4 +1,4 @@
-// PRØTOCOL self-test fixture. Never executed; intentionally unsafe for the pattern scanner.
+// PRØTOCOL self-test fixture. This version removes eval() to verify resolved-finding tracking.
 export function runUserExpression(userInput) {
-  return eval(userInput);
+  return String(userInput).trim();
 }
