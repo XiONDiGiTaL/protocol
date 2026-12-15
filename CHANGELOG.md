@@ -33,7 +33,11 @@ All notable changes to PRØTOCOL are documented in this file.
 ### Verification
 
 - `npm run check`: typecheck, build, and 78/78 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior, plus mocked AI provider tests for free-only model selection, fallback, rate limits, invalid/missing keys, unavailable/paid models, timeouts, malformed output, secret redaction, provider health, caching, concurrency, per-operation settings, config validation, and intelligence AI availability.
-- Not live-verified: real GitHub reaction and summary-comment behavior against github.com, and live inference against OpenRouter or Groq because no provider key was available. Local fake GitHub and fake OpenAI-compatible provider servers validate the request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges. Free provider quotas, model availability, and account policies remain provider-controlled.
+- Live-verified in GitHub Actions with repository provider secrets and a temporary manual workflow on PR #5:
+  - OpenRouter run [49607864692](https://github.com/XiONDiGiTaL/protocol/actions/runs/49607864692) used `openrouter/free` through the free model router. The review reported `AI: available (openrouter / openrouter/free)` and provider outcome `success`.
+  - Groq run [49608028653](https://github.com/XiONDiGiTaL/protocol/actions/runs/49608028653) used `openai/gpt-oss-120b` from the known free-tier candidate list. The review reported `AI: available (groq / openai/gpt-oss-120b)`, provider outcome `success`, and posted validated AI suggestions.
+  - Both runs used the new local action from main without checking out PR code. No key values were printed.
+- Not live-verified in this check: issue classification and repository intelligence with live provider calls, and real GitHub reaction updates against github.com. Local fake GitHub and fake OpenAI-compatible provider servers also validate the full request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges. Free provider quotas, model availability, and account policies remain provider-controlled.
 
 ## [1.0.0] - 2026-12-15
 
