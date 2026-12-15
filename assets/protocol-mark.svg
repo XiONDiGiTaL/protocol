@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="PRØTOCOL mark">
+  <title>PRØTOCOL mark</title>
+  <g transform="translate(128 128.2) scale(1.65) translate(-56 -61)" fill="none" stroke="#E54835" stroke-width="16" stroke-linecap="butt" stroke-linejoin="miter">
+    <!-- Ø: two open ring arcs bridged by a diagonal slash -->
+    <path d="M40 8H72L104 40V68"/>
+    <path d="M72 112H40L8 80V52"/>
+    <path d="M0 6L112 116" stroke-width="20"/>
+  </g>
+</svg>

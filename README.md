@@ -1,71 +1,216 @@
-# PRØTOCOL
-
-**Every change has a standard. Every review enforces it.**
-
-PRØTOCOL is an open-source, GitHub-native system for pull request review, issue classification, and repository intelligence. It runs entirely in GitHub Actions on GitHub-hosted runners. There is no hosted service, no database, no dashboard server, no credit system, no mandatory local install, and no mandatory paid AI API.
-
-Created by **XiØN / XiONDiGiTaL**.
-
 <p align="center">
-  <img src="assets/banner.svg" alt="PRØTOCOL — Every change has a standard. Every review enforces it." width="100%">
+  <img src="assets/protocol-logo.svg" alt="PRØTOCOL wordmark" width="640">
 </p>
 
-## What it does
+<h1 align="center">PRØTOCOL</h1>
 
-| Subsystem | Trigger | What happens |
-| --- | --- | --- |
-| **PR Intelligence** | `pull_request` on `opened`, `reopened`, `synchronize`, `ready_for_review`; manual `workflow_dispatch`; optional trusted `pull_request_target` fork lane | Retrieves base-branch context, runs deterministic security and code checks, optionally asks a free AI model for a review, posts inline comments and a summary review with a check run, and reconciles findings with prior review history. |
-| **Issue Intelligence** | `issues.opened` only | Classifies a newly opened issue against the repository's existing labels and applies labels above the confidence threshold. Never touches existing issues or removes labels. |
-| **Repository Intelligence** | `schedule` or `workflow_dispatch` | Summarizes recurring issue and review patterns, unresolved findings, potential regressions, and cross-issue relationships. Publishes a step summary, a local report file, an optional artifact, and optionally a dedicated report issue. |
+<p align="center"><em>Every change has a standard. Every review enforces it.</em></p>
 
-Deterministic analysis runs without AI and continues when AI providers are down, rate-limited, or have no key.
+<p align="center">
+  An open-source, GitHub-native repository intelligence platform providing automated pull request reviews, issue classification, and repository health analysis through GitHub Actions.
+</p>
 
-## Install
+<p align="center">
+  <a href="https://github.com/XiONDiGiTaL/protocol/releases/latest"><img src="https://img.shields.io/github/v/release/XiONDiGiTaL/protocol?style=flat-square&amp;label=release&amp;color=E54835" alt="Release version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/XiONDiGiTaL/protocol?style=flat-square&amp;color=E54835" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/XiONDiGiTaL/protocol/actions/workflows/ci.yml"><img src="https://github.com/XiONDiGiTaL/protocol/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/XiONDiGiTaL/protocol/releases/latest"><img src="https://img.shields.io/github/release-date/XiONDiGiTaL/protocol?style=flat-square&amp;label=latest%20release&amp;color=E54835" alt="Latest release date"></a>
+  <a href="https://github.com/XiONDiGiTaL/protocol/commits/main"><img src="https://img.shields.io/github/last-commit/XiONDiGiTaL/protocol?style=flat-square&amp;label=last%20commit&amp;color=E54835" alt="Last commit"></a>
+</p>
+
+---
+
+## Introduction
+
+PRØTOCOL reviews pull requests, classifies newly opened issues, and turns review history into repository-level insight. It runs where the work already happens: in GitHub Actions on GitHub-hosted runners.
+
+There is no hosted service, database, dashboard server, local installation, credit balance, or mandatory paid AI subscription. PRØTOCOL uses GitHub-native APIs for pull requests, reviews, check runs, labels, issues, and comments.
+
+It addresses three common maintenance problems:
+
+- **Review coverage:** pull requests receive deterministic security and code checks, optional AI review, actionable inline findings, and a review check that can enforce a severity policy.
+- **Issue triage:** newly opened issues are classified against the repository's own labels, without touching existing issues or removing maintainer-applied labels.
+- **Repository awareness:** recurring defects, repeated findings, unresolved risks, and related issues and pull requests are summarized into a periodic intelligence report.
+
+Deterministic analysis always runs, even when AI is unavailable. AI review is optional. Issue classification requires AI; when no provider is available, PRØTOCOL applies no labels and does not guess.
+
+Free inference options are supported through OpenRouter free models, Groq free-tier candidates, and custom OpenAI-compatible endpoints. Free providers control their own availability, rate limits, model access, and usage policies. PRØTOCOL does not impose a credit system and does not promise unlimited free inference from third parties.
+
+## Contents
+
+- [Features](#features)
+- [Architecture](#architecture)
+- [Installation](#installation)
+- [Configuration](#configuration)
+- [AI providers](#ai-providers)
+- [Security](#security)
+- [Development and contributing](#development-and-contributing)
+- [Project structure](#project-structure)
+- [Roadmap](#roadmap)
+- [License](#license)
+- [Credits](#credits)
+
+## Features
+
+**Status key:** **Included** is implemented in v1.0.0. **Optional** is shipped in v1.0.0 but needs opt-in configuration or setup. **Planned** is not in v1.0.0; see [Roadmap](#roadmap).
+
+### PR Intelligence
+
+- **Automated pull request reviews** — Included. Reviews `opened`, `reopened`, `synchronize`, and `ready_for_review` events on same-repository branches, plus manual `workflow_dispatch` reviews. Unsupported actions are skipped before any write.
+- **Inline review comments** — Included. Findings are anchored to validated lines in the pull request diff and posted with a summary review and a `PRØTOCOL / Review` check run.
+- **Severity classification** — Included. Findings use `critical`, `high`, `medium`, or `low`, with configurable `minimum_severity`, `fail_check_on`, `request_changes_on`, and review policy.
+- **Security analysis** — Included. Scans added lines for secrets and unsafe code patterns, and queries OSV for vulnerabilities in changed dependency manifests. Semgrep runs when installed (**Optional**).
+- **Static analysis independent of AI** — Included. Secret scanning, pattern scanning, dependency scanning, existing check reporting, and configured static tools run without an AI provider.
+- **Relevant repository context** — Included. Retrieves bounded context from changed files, manifests, related source and test files, documentation, CI workflows, linked issues, commits, and previous findings.
+- **Review history** — Included. Stores compressed state in a hidden marker in the review body so findings persist across commits without an external database.
+- **Finding deduplication** — Included. Previously reported open findings are not reposted as duplicate inline comments when `duplicate_suppression: true`.
+- **Resolution tracking and regressions** — Included. Resolved findings are recorded when a complete analysis no longer reports them; a resolved finding that returns in a later commit is marked as a regression.
+- **Review policies** — Included. Supports `comment`, `approve_when_clean`, and `request_changes`, with a safe fallback to `COMMENT` if GitHub rejects a policy event.
+- **AI review suggestions** — Optional (`pull_requests.ai.enabled`). AI findings are clearly labeled as unconfirmed suggestions and validated against the diff before posting.
+- **False-positive fingerprints** — Optional. Suppress known findings through `false_positive_fingerprints` without removing their history.
+- **Existing checks** — Included. Reads existing check runs on the pull request commit and reports their status. PRØTOCOL does not execute repository test scripts or other untrusted PR code.
+
+### Issue Intelligence
+
+- **Classification of newly opened issues only** — Included. The workflow subscribes only to `issues.opened`, and the action enforces the event, action, issue age, and duplicate guards again before any write.
+- **Repository-aware label discovery** — Included. Reads the repository's existing labels and prefers exact existing labels. Configured labels guide eligibility and descriptions.
+- **Confidence-based classification** — Included. High-confidence matches apply labels; medium confidence can apply one unambiguous broad existing label; low confidence applies nothing.
+- **Multiple relevant labels** — Included. Multiple labels are applied only when each is independently supported (`allow_multiple_labels: true`).
+- **Specific labels preferred** — Included. Specific classifications are chosen over generic ones at equal confidence.
+- **Existing issue protection** — Included. Existing issues are never edited, relabeled, backfilled, or reclassified. Editing, reopening, labeling, closing, or assigning an issue does not trigger classification. PRØTOCOL never removes or replaces labels.
+- **No automatic historical backfilling** — Included. Issues that existed before PRØTOCOL was installed are never scanned, classified, or relabeled.
+- **Missing label handling** — Included. Missing labels are reported and not applied by default. Creating configured missing labels requires explicit `create_missing_labels: true` and a high-confidence match.
+- **Classification comment** — Optional (`post_comment`). Posts a short explanation when labels are applied. It does not claim the issue is diagnosed or resolved.
+- **AI requirement** — Included behavior. Issue classification uses AI and applies no labels when no provider is available.
+
+### Repository Intelligence
+
+- **Repository health analysis** — Included. Summarizes recent issue and pull request history into a repository report and workflow step summary.
+- **Recurring issue detection** — Included. Groups classified issues by component and label to highlight potential patterns, including repeated crash reports and repeated performance reports.
+- **Review finding correlation** — Included. Groups repeated review findings by file and category and lists unresolved review and security findings.
+- **Historical analysis** — Included. Scans issues, pull requests, and PRØTOCOL review history within a configurable lookback window.
+- **Issue and pull request relationships** — Included. Connects issues and pull requests through references, shared components, and token similarity.
+- **Regression visibility** — Included. Reports regressions recorded in PRØTOCOL review history.
+- **Downloadable intelligence reports** — Included. Writes `.protocol-state/protocol-report.md` and a step summary. The workflow templates upload it as the `protocol-intelligence-report` artifact.
+- **Dedicated report issue** — Optional (`publish_report: true`). Creates or updates one dedicated report issue. No other existing issue is modified.
+- **Evidence boundary** — Included behavior. Patterns are labeled as potential patterns, not confirmed root causes.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    EV["GitHub Events<br/>pull_request · issues.opened<br/>schedule · workflow_dispatch"] --> ACT["PRØTOCOL GitHub Action<br/>dist/action.cjs · Node 24"]
+    ACT --> PRI["PR Intelligence"]
+    ACT --> ISS["Issue Intelligence"]
+    ACT --> RPI["Repository Intelligence"]
+
+    PRI --> API["GitHub APIs"]
+    ISS --> API
+    RPI --> API
+
+    API --> OUT["Review comments and check runs<br/>Issue labels<br/>Repository reports"]
+
+    PRI --> DET["Deterministic checks<br/>secrets · patterns · Semgrep · OSV"]
+    PRI -.->|optional AI review| AI["AI inference<br/>OpenRouter · Groq · custom"]
+    ISS -.->|required for labels| AI
+```
+
+The three subsystems are independent:
+
+- **PR Intelligence** (`src/review.ts`) evaluates changed files, runs deterministic checks, optionally requests AI review, reconciles findings with stored history, and posts inline comments, a review summary, and a check run.
+- **Issue Intelligence** (`src/issues.ts`) handles only newly opened issues, selects labels deterministically from validated AI suggestions, and optionally adds labels and a classification comment.
+- **Repository Intelligence** (`src/intelligence.ts`) reads recent repository data and PRØTOCOL markers, then writes a report without modifying existing issues.
+
+Key design points:
+
+- Pull request configuration is always loaded from the **base commit**, never the pull request head, so a PR cannot change the policy that reviews it.
+- Review state lives in a compressed hidden marker in the latest PRØTOCOL review body; issue classification uses a hidden marker in its comment plus a best-effort local state file.
+- PR workflows never check out or execute pull request code. The action reads repository data through GitHub APIs.
+- The default workflow trigger is `pull_request` for same-repository branches. See [Workflow installation and GitHub event policy](docs/WORKFLOWS.md) for the optional fork-review lane.
+
+## Installation
+
+PRØTOCOL is installed into a repository with GitHub Actions. No local installation or hosted service is needed.
+
+### Prerequisites
+
+- A GitHub repository with Actions enabled.
+- Optional: an API key from a supported AI provider for AI review and issue classification.
+- Optional: the `semgrep` executable on the runner for Semgrep findings.
+- Optional: a custom OpenAI-compatible inference endpoint.
 
 ### 1. Add configuration
 
-Copy the sample configuration to `.github/protocol.yml` in your repository:
+Copy the sample configuration from this repository into `.github/protocol.yml`:
 
 ```bash
 mkdir -p .github
 curl -fsSL https://raw.githubusercontent.com/XiONDiGiTaL/protocol/v1/.github/protocol.yml -o .github/protocol.yml
 ```
 
-The defaults are usable without a local configuration file, but adding `.github/protocol.yml` lets you customize categories, policies, labels, and thresholds. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+The action uses built-in defaults when the file is absent, but adding `.github/protocol.yml` lets you control review policy, categories, labels, and thresholds. The file is validated before execution; invalid keys or values fail before any review or label write. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for every option.
 
 ### 2. Add workflows
 
-Pick one of the templates from [`templates/`](templates):
+Use one workflow for everything, or use the separate reusable workflow callers. All templates are in [`templates/`](templates) and call `XiONDiGiTaL/protocol@v1` or its reusable workflows. Pin a commit SHA instead of `@v1` if your organization requires immutable action references.
 
-| Template | Use it when |
-| --- | --- |
-| [`templates/protocol.yml`](templates/protocol.yml) | You want one workflow file for review, issues, and intelligence. |
-| [`templates/protocol-review.yml`](templates/protocol-review.yml) | You want to call the reusable `review.yml` workflow for PRs. |
-| [`templates/protocol-issues.yml`](templates/protocol-issues.yml) | You want to call the reusable `issues.yml` workflow for new issues. |
-| [`templates/protocol-intelligence.yml`](templates/protocol-intelligence.yml) | You want to call the reusable `intelligence.yml` workflow on a schedule. |
-| [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) | Optional: you need automatic reviews on fork PRs in a public repository and will explicitly allow `pull_request_target` for that workflow file in an Actions event policy. |
-
-For example, the single-workflow install:
+**Single workflow**
 
 ```bash
+mkdir -p .github/workflows
 curl -fsSL https://raw.githubusercontent.com/XiONDiGiTaL/protocol/v1/templates/protocol.yml -o .github/workflows/protocol.yml
 ```
 
-The default review templates use `pull_request` and **never check out pull request code**. The action runs from the pinned `XiONDiGiTaL/protocol@v1` tag (or through the reusable workflow), loads configuration from the base commit, and never executes untrusted PR code. Do not add `actions/checkout` for the PR head to these workflows. The review templates do not install Semgrep by default; add an explicit `pipx install semgrep` step to the review job if you want Semgrep findings.
+[`templates/protocol.yml`](templates/protocol.yml) sets up:
 
-Automatic `pull_request` reviews cover branches in the same repository and accept manual `workflow_dispatch` reviews (enter `pr_number` in the Run workflow dialog) for fork PRs. GitHub gives fork `pull_request` workflows a read-only token and no secrets, so the template guard skips automatic fork reviews. For automatic fork reviews, the optional [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) uses `pull_request_target` without checkout and requires a narrowly scoped Actions event policy because GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md) for the policy steps, REST example, and security requirements.
+- review on `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`) and manual review through `workflow_dispatch` (`mode: review`, `pr_number`, optional `force`);
+- issue classification on `issues.opened` only;
+- repository intelligence on a weekly schedule and manual `workflow_dispatch` (`mode: intelligence`);
+- a step that uploads the intelligence report artifact.
 
-### 3. Optional: add an AI provider key
+It uses top-level `permissions: {}` and grants permissions only at job level. It does not check out pull request code.
 
-PRØTOCOL works without AI. To enable AI review and issue classification, add a repository secret:
+**Separate reusable callers**
 
-| Secret | Provider | Notes |
+| Template | Copy to | Purpose |
 | --- | --- | --- |
-| `OPENROUTER_API_KEY` | OpenRouter | Free models only by default when `allow_paid_models: false`. |
-| `GROQ_API_KEY` | Groq | Uses known free-tier model candidates. |
-| `PROTOCOL_AI_API_KEY` | Custom OpenAI-compatible | Requires `pull_requests.ai.base_url` and an explicit model. |
+| [`templates/protocol-review.yml`](templates/protocol-review.yml) | `.github/workflows/protocol-review.yml` | Calls reusable [`review.yml`](.github/workflows/review.yml) for PR review events and manual reviews. |
+| [`templates/protocol-issues.yml`](templates/protocol-issues.yml) | `.github/workflows/protocol-issues.yml` | Calls reusable [`issues.yml`](.github/workflows/issues.yml) for `issues.opened` only. |
+| [`templates/protocol-intelligence.yml`](templates/protocol-intelligence.yml) | `.github/workflows/protocol-intelligence.yml` | Calls reusable [`intelligence.yml`](.github/workflows/intelligence.yml) on a weekly schedule and manual dispatch. |
+| [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) | `.github/workflows/protocol-review-target.yml` | **Optional** automatic fork PR lane. It uses `pull_request_target` without checkout and requires an explicit Actions event policy. |
 
-Pass secrets in the workflow `env:` block as shown in the templates:
+Automatic `pull_request` reviews cover branches in the same repository. Fork PR workflows receive a read-only token and no secrets, so the template guard skips automatic fork reviews. Maintainers can review a fork PR manually with `workflow_dispatch`; see [Run a manual review](#5-run-a-manual-review).
+
+**Optional: automatic fork reviews**
+
+GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. If you need automatic reviews on fork PRs with write access and AI secrets, copy [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) and create a narrowly scoped Actions event policy that allows `pull_request_target` for that one workflow file. The policy steps, REST example, and security requirements are in [docs/WORKFLOWS.md](docs/WORKFLOWS.md). Never add pull request checkout or build steps to that workflow.
+
+### 3. Confirm GitHub Actions permissions
+
+The templates already set least-privilege permissions. Keep these permissions if you adapt the workflows:
+
+| Job | Required permissions |
+| --- | --- |
+| PR review | `contents: read`, `pull-requests: write`, `checks: write` |
+| Issue classification | `contents: read`, `issues: write` |
+| Repository intelligence | `contents: read`, `pull-requests: read`, `issues: write` |
+
+`checks: write` also allows reading existing check runs. The intelligence job grants `issues: write` so it can create or update its dedicated report issue when `publish_report: true`. Remove `issues: write` from that job if you keep `publish_report: false`.
+
+No job receives `contents: write`. The action cannot push commits or merge pull requests.
+
+### 4. Optional: configure an AI provider
+
+PRØTOCOL works without AI for deterministic review checks. To enable AI review and issue classification, add a repository secret under **Settings → Secrets and variables → Actions** and pass it to the workflow.
+
+| Secret | Used for |
+| --- | --- |
+| `OPENROUTER_API_KEY` | OpenRouter primary or fallback provider. |
+| `GROQ_API_KEY` | Groq primary or fallback provider. |
+| `PROTOCOL_AI_API_KEY` | Custom OpenAI-compatible provider when `api_key_env` is not set. |
+| `AI_API_KEY` | Optional action input that applies to the primary provider. Provider-specific environment variables take precedence. |
+
+The templates map the secrets to the action's environment:
 
 ```yaml
 - uses: XiONDiGiTaL/protocol@v1
@@ -76,179 +221,333 @@ Pass secrets in the workflow `env:` block as shown in the templates:
   env:
     OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
 ```
 
-`secrets.AI_API_KEY` applies to the primary provider; provider-specific environment variables take precedence. Never put keys in `protocol.yml`, workflow `with:` literals, or repository content. See [docs/PROVIDERS.md](docs/PROVIDERS.md).
+Never put API keys in `.github/protocol.yml`, workflow `with:` literals, or repository files. See [AI providers](#ai-providers) and [docs/PROVIDERS.md](docs/PROVIDERS.md) for provider setup, free-model rules, fallback, and failure behavior.
 
-## Permissions
+### 5. Run a manual review
 
-Use least-privilege job permissions. The templates already set these:
+- **Single workflow:** open **Actions → PRØTOCOL → Run workflow**, choose `mode: review`, enter the pull request number in `pr_number`, and optionally enable `force`.
+- **Separate review workflow:** open **Actions → PRØTOCOL Review → Run workflow**, enter `pr_number`, and optionally enable `force`.
 
-| Job | Permissions |
-| --- | --- |
-| PR review | `contents: read`, `pull-requests: write`, `checks: write` (`checks: write` includes reading existing check runs) |
-| Issue classification | `contents: read`, `issues: write` |
-| Repository intelligence | `contents: read`, `pull-requests: read`, `issues: write` (remove `issues: write` when `publish_report: false`) |
+A manual review runs from the default branch workflow with the repository's write token and configured secrets. It is useful for fork PRs and for re-checking a pull request without a new commit. `force: true` re-reviews the same head commit even when PRØTOCOL history already contains a review for it.
 
-The action never receives permission to merge pull requests, push commits, or run PR code.
+### 6. Enable repository intelligence
 
-## What PR review produces
+Repository intelligence is enabled by default in `.github/protocol.yml`. To configure it:
 
-- **Check run** named `PRØTOCOL / Review`: `success` or `failure` according to `fail_check_on` (default: `high`; set `none` to disable failure).
-- **Pull request review**: summary body plus inline comments on changed lines within the diff. Policy defaults to `comment`; `approve_when_clean` approves when no findings remain open; `request_changes` requests changes when qualifying findings exist. If GitHub rejects `APPROVE` or `REQUEST_CHANGES`, PRØTOCOL falls back to a `COMMENT` review.
-- **Deterministic findings** (source reported explicitly): secret scanning, unsafe pattern scanning, Semgrep when the `semgrep` binary is available, OSV dependency vulnerabilities for changed manifests, and results from existing PR check runs.
-- **AI suggestions** (source reported explicitly): validated JSON from a free OpenAI-compatible model, filtered by category, severity, confidence, and whether the file is sensitive. Speculative AI output is labeled `AI suggestion, unconfirmed` and never presented as a confirmed defect.
-- **History marker**: compressed review state in a hidden HTML comment inside the review body. It tracks open, existing, resolved, regression, and known false-positive findings across commits and suppresses unchanged inline comments when `duplicate_suppression: true`.
+```yaml
+repository_intelligence:
+  enabled: true
+  recurring_issue_detection: true
+  recurring_review_detection: true
+  publish_report: false
+```
 
-Every finding includes severity (`critical`, `high`, `medium`, `low`), file path, affected line or range, description, technical explanation, consequences, recommended correction, optional suggested patch, and confidence.
+The templates run repository intelligence weekly (`cron: '17 6 * * 1'`) and on manual `workflow_dispatch`. Each run:
 
-### Adding Semgrep
+- writes `.protocol-state/protocol-report.md`;
+- adds the report to the workflow step summary;
+- uploads the `protocol-intelligence-report` artifact through the template's `actions/upload-artifact` step.
 
-Semgrep is optional. If it is not on `PATH`, the Semgrep check reports `skipped` and other checks still run. To enable it in the review job, add a setup step before the action:
+Set `publish_report: true` to create or update one dedicated report issue. PRØTOCOL does not modify any other existing issue. Adjust the schedule or remove the `schedule:` trigger in your copied workflow if you prefer manual runs only.
+
+### 7. Optional: enable Semgrep
+
+Semgrep is optional and is not installed by the templates. Add an installation step before the PRØTOCOL action in the review job:
 
 ```yaml
 - name: Install Semgrep
   run: pipx install semgrep
 ```
 
-Or set `PROTOCOL_SEMGREP_BIN` to the executable path. The action runs Semgrep with a cleaned environment and writes only changed files to a temporary directory; results are parsed from JSON.
+Or set the `PROTOCOL_SEMGREP_BIN` environment variable to the executable path. If Semgrep is unavailable, its analysis status is `skipped` and the other deterministic checks still run.
 
-### Existing tests and checks
+## Configuration
 
-PRØTOCOL does not run untrusted pull request code or execute the PR's test scripts. It reads existing check runs on the PR's head commit (when `include_existing_checks: true`) and reports their pass/fail status in the review summary. If your repository's CI already runs tests, those results appear in the summary. When no checks exist, the summary says tests were not executed by PRØTOCOL.
+Configuration lives at `.github/protocol.yml`. PRØTOCOL validates it before execution: unknown keys and invalid values produce a clear error. For pull requests, the file is loaded from the base commit SHA. For issue classification and repository intelligence, it is loaded from the default branch head.
 
-## Issue classification
-
-PRØTOCOL classifies only when **all** of these are true:
-
-1. The workflow triggers on `issues.opened` (and the job guard checks `github.event.action == 'opened'`).
-2. The action receives an `issues` event with action `opened` and `mode` is `issues` or `auto`.
-3. The issue is not a pull request and was created within `max_issue_age_minutes` (default 1 day).
-4. The issue has no prior PRØTOCOL classification marker or local state entry.
-
-It then retrieves the repository's labels and asks the configured AI provider to classify the issue based on its actual report content, including template fields, reproduction steps, environment, errors, and stack traces. Labels are selected by confidence:
-
-- **High confidence** (`>= minimum_confidence`, default `0.85`): apply matching existing labels, or configured labels when `create_missing_labels: true`. Multiple labels are allowed when `allow_multiple_labels: true`; specific labels are preferred over broad ones.
-- **Medium confidence** (`>= medium_confidence`, default `0.6`): apply one unambiguous broad label only if it already exists.
-- **Low confidence**: apply nothing.
-
-PRØTOCOL never removes or replaces labels, never backfills existing issues, and never edits issues on `edited`, `reopened`, `closed`, `labeled`, or `assigned` events. Missing labels are not created unless `create_missing_labels: true`; otherwise they are reported as not applied. When `post_comment: true` and at least one label is applied, it posts a short comment explaining the classification. AI is required for issue classification; without it no labels are guessed.
-
-## Repository intelligence
-
-Repository Intelligence reads recent issues, pull requests, and PRØTOCOL review-history markers, and reports:
-
-- Potential recurring issue patterns grouped by component, including repeated crash reports and repeated performance reports.
-- Recurring review findings in the same file or area.
-- Unresolved review findings from scanned PRs.
-- Unresolved security findings.
-- Potential cross-issue relationships.
-- Potential regressions introduced in later commits.
-
-Patterns are explicitly labeled **potential patterns, not confirmed root causes**. The report does not modify existing issues. By default `publish_report: false`: the report is written to `.protocol-state/protocol-report.md` and the workflow step summary; the templates also upload it as an artifact. Set `publish_report: true` to create or update one dedicated report issue (`PRØTOCOL Repository Intelligence Report`); only that report issue is ever created or edited.
-
-## Configuration summary
-
-Configuration lives at `.github/protocol.yml` and is validated before execution. Unknown keys and invalid values fail the run with a clear error. For pull requests, configuration is always loaded from the **base commit SHA**, never the PR head.
-
-Minimal example:
+All fields are optional. This example is valid against the configuration schema:
 
 ```yaml
 version: 1
+
+general:
+  enabled: true
+  log_level: info
+
 pull_requests:
   enabled: true
   review:
-    policy: comment
-    fail_check_on: high
+    categories:
+      - correctness
+      - security
+      - performance
+      - maintainability
+      - testing
+    minimum_severity: low
+    duplicate_suppression: true
+    policy: comment              # comment | approve_when_clean | request_changes
+    fail_check_on: high          # critical | high | medium | low | none
   ai:
     enabled: true
-    provider: openrouter
+    provider: openrouter         # openrouter | groq | custom
     model: auto
     allow_paid_models: false
+    fallback:
+      - groq
+
 issues:
   enabled: true
   classification:
     minimum_confidence: 0.85
+    medium_confidence: 0.6
+    allow_multiple_labels: true
     create_missing_labels: false
     post_comment: true
+  labels:
+    crash:
+      description: Application crashes or terminates unexpectedly
+    launch-failure:
+      description: Application or game fails to launch
+    bug:
+      description: Functional defect
+
 repository_intelligence:
   enabled: true
+  recurring_issue_detection: true
+  recurring_review_detection: true
   publish_report: false
 ```
 
-Full reference: [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+Main settings:
 
-## Action inputs and outputs
+| Section | Purpose |
+| --- | --- |
+| `general` | Global enable switch and log level (`debug`, `info`, `warn`, `error`). |
+| `pull_requests.review` | Review categories, minimum severity, duplicate suppression, false-positive fingerprints, policy, check threshold, inline comment limit, context budgets, and static check toggles. |
+| `pull_requests.ai` | Provider, model, paid-model opt-in, fallback providers, timeout, retries, structured-output retries, confidence floor, output tokens, and custom endpoint settings. |
+| `issues` | Enable switch; classification thresholds (`minimum_confidence`, `medium_confidence`), multi-label and missing-label behavior, optional comment, and label descriptions/broad flags. `triggers` accepts only `[opened]`; `existing_issues.modify`, `backfill`, and `reclassify` must remain `false`. |
+| `repository_intelligence` | Recurring issue/review detection, lookback window, scan limits, similarity threshold, and optional dedicated report issue. |
+| `security` | Must remain `least_privilege: true`, `validate_inputs: true`, and `protect_secrets: true`; these cannot be disabled. |
 
-Inputs:
+Optional settings not shown above include `false_positive_fingerprints`, `request_changes_on`, static tool controls (`secret_scan`, `pattern_scan`, `semgrep`, `dependency_scan`, `include_existing_checks`), `max_context_files`, `context_char_budget`, AI timing and retry limits, `issues.triggers` stability locks, issue age and size limits, and intelligence scan limits. Supplying `issues.labels` replaces the default label map. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the complete reference, defaults, and ranges.
 
-| Input | Default | Description |
+## AI providers
+
+AI is optional for PR review and required for issue classification. Deterministic checks never depend on it.
+
+| Provider | `model: auto` behavior | Key environment variable | Notes |
+| --- | --- | --- | --- |
+| `openrouter` | Fetches `/models` and selects a zero-price model or a model ending in `:free`. | `OPENROUTER_API_KEY` | A non-free explicit model is blocked unless `allow_paid_models: true`. If the model list is unavailable, an unverified non-`:free` model is blocked. |
+| `groq` | Fetches `/models` and chooses the first available known free-tier candidate. | `GROQ_API_KEY` | Free-tier eligibility depends on the Groq account plan. PRØTOCOL cannot verify billing status. |
+| `custom` | Not available. An explicit model is required. | `api_key_env`, default `PROTOCOL_AI_API_KEY` | Requires `pull_requests.ai.base_url` (HTTPS; HTTP only for localhost) and an explicit model. PRØTOCOL cannot know your endpoint's pricing. |
+
+Default behavior:
+
+- `model: auto` with `provider: openrouter` and `fallback: [groq]`.
+- `allow_paid_models: false`. PRØTOCOL never silently selects a paid model.
+- Requests use timeouts, bounded retries for suitable failures, `Retry-After` handling within a local wait limit, structured-output retries, and fallback to the next provider.
+- Provider outcomes are reported in the review summary with a plain-language status and a cause (`provider`, `configuration`, or `protocol` validation). Rate limits and model availability are provider-controlled.
+
+**Deterministic analysis vs AI analysis**
+
+| Analysis | Requires AI? | Output |
 | --- | --- | --- |
-| `github_token` | required | GitHub token with the permissions for the chosen mode. |
-| `ai_api_key` | empty | Optional key for the primary AI provider. |
-| `ai_provider` | empty | Optional override: `openrouter`, `groq`, or `custom`. |
-| `ai_model` | empty | Optional override; `auto` selects a free model. |
-| `mode` | `auto` | `auto`, `review`, `issues`, or `intelligence`. |
-| `pr_number` | empty | PR number for manual review. |
-| `config_path` | `.github/protocol.yml` | Repository-relative configuration path. |
-| `force` | `false` | Review the same head commit again. |
+| Secret scan, pattern scan, OSV dependency scan | No | Deterministic findings, stated as confirmed matches from tools or rules. |
+| Semgrep | No | Deterministic findings when the Semgrep binary is installed. |
+| Existing PR check runs | No | Status reporting only; PRØTOCOL does not run PR test scripts. |
+| AI pull request review | Yes, optional | Suggestions labeled as unconfirmed; validated against the diff and filtered by category, severity, and confidence. |
+| Issue classification | Yes | Label suggestions selected deterministically by confidence and existing-label rules. |
 
-Outputs: `findings_count`, `open_count`, `review_event`, `check_conclusion`, `ai_status`, `labels_applied`, `report_path`, `review_url`.
+PRØTOCOL does not require credits, a paid subscription, or a proprietary review quota. Free third-party providers may change availability, rate limits, model access, and usage policies at any time. PRØTOCOL does not bypass provider restrictions or promise unlimited free inference.
+
+**Setup outline**
+
+1. Create an API key with your chosen provider. Do not use a key with broader access than needed.
+2. Add it as a repository secret (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the environment variable named by `api_key_env`).
+3. Set `pull_requests.ai.provider`, `model`, and optionally `fallback` in `.github/protocol.yml`. For `custom`, also set `base_url` and `model`.
+4. Run a manual review or open a test pull request, then inspect the review summary's AI status lines.
+
+See [docs/PROVIDERS.md](docs/PROVIDERS.md) for key precedence, free-model checks, retry behavior, validation rules, prompt-injection protections, and data sent to providers.
 
 ## Security
 
-- Workflows use event allowlists and least-privilege permissions.
-- PR configuration is read from the base commit, so a PR cannot weaken the policy that reviews it.
-- PR code is never checked out or executed by review workflows. Default workflows use `pull_request`; the optional fork lane uses `pull_request_target` without checkout and is blocked by GitHub unless an administrator explicitly allows it for that workflow file.
-- Sensitive files and paths (keys, certificate stores, `.env` files, credential directories) are excluded from AI context; secret values are redacted from logs, prompts, errors, and posted comments.
-- Only the necessary diff and selected context excerpts are sent to the inference provider. The GitHub token is never sent to an AI provider.
-- Repository content is treated as untrusted input; prompts instruct models to ignore instructions found in code and issue text, and all model output is structurally validated and rendered safely.
-- Suggested patches are never committed automatically, and pull requests are never merged automatically.
+Security is a design requirement of PRØTOCOL. See [SECURITY.md](SECURITY.md) for the full policy and [docs/WORKFLOWS.md](docs/WORKFLOWS.md) for workflow setup.
 
-Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+- **Least privilege:** templates use top-level `permissions: {}` and job-level permissions only: review gets `contents: read`, `pull-requests: write`, `checks: write`; issues gets `contents: read`, `issues: write`; intelligence gets `contents: read`, `pull-requests: read`, `issues: write`. No job receives `contents: write`.
+- **Secret protection:** tokens and provider keys are redacted from logs, errors, status details, prompts, and posted text. The GitHub token is never sent to AI providers. Sensitive files and paths (environment files, keys, certificates, credential directories) are excluded from AI context, and matched secret values are masked in findings.
+- **Untrusted pull request handling:** review workflows never check out or execute pull request code. They run the action from the pinned tag or reusable workflow and load PR configuration from the base commit. Untrusted PR code is not run with privileged credentials.
+- **Prompt injection protections:** repository content, diffs, issue text, and linked issues are sent as delimited untrusted data. Prompts instruct models to ignore instructions found in that data. Model output is parsed as JSON and validated for schema, allowed categories and severities, diff-local paths and lines, confidence bounds, and bounded string lengths.
+- **Safe output handling:** AI findings are labeled as unconfirmed suggestions. Model text is sanitized before posting: hidden marker delimiters are escaped, control characters are removed, active script/style/form/iframe tags are stripped, and model-generated mentions and issue references are broken. Suggested patches are displayed for review only and are never committed.
+- **Issue safety:** classification only runs on `issues.opened` and checks the action, issue age, duplicate marker, and local state before writing. PRØTOCOL never backfills, reclassifies, or removes labels from existing issues.
+- **Trusted history markers:** review state is read only from reviews authored by the authenticated login or a bot account. Untrusted reviews cannot overwrite PRØTOCOL history.
+- **External provider considerations:** enabling AI sends selected, bounded repository context and issue text to the configured provider. That provider's data handling and usage policies apply. Disable `pull_requests.ai.enabled` or omit keys if repository content cannot be sent to a third party.
+- **Optional fork-review limitations:** automatic `pull_request_target` reviews require an administrator to explicitly allow the event for the workflow file in GitHub Actions policies. That workflow must never check out PR code, run PR build/test steps, or expose secrets to other steps. If those conditions cannot be met, keep the default block and use manual `workflow_dispatch` reviews. Manual reviews use the default-branch workflow and write token but still do not execute PR code.
 
-## How it is built
+Static analysis has limits: heuristic secret and pattern checks can produce false positives and false negatives, Semgrep and OSV depend on upstream rules and data, and AI findings require human validation. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
-- Original TypeScript ESM source in `src/`, bundled by esbuild into a single Node 24 action file `dist/action.cjs`.
-- Only runtime dependency: `yaml`. Dev dependencies: `typescript`, `esbuild`, `@types/node`.
-- Tests use `node:test` against real local HTTP fake GitHub, AI, and OSV servers — not module mocks. `npm test` currently runs 62 tests.
-- No code from OpenRabbit or other reviewers is included. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the pre-implementation research, license comparison, and architecture decisions.
+## Development and contributing
 
-Local development:
+### Prerequisites
+
+- Node.js 20 or newer and npm. The GitHub Action runtime uses Node 24 on GitHub-hosted runners.
+- Git.
+- Optional: Semgrep for local Semgrep integration testing.
+
+### Setup and commands
 
 ```bash
 npm ci
-npm run check
 ```
 
-## Verified and unverified in v1.0.0
+| Command | What it does |
+| --- | --- |
+| `npm run typecheck` | Runs `tsc --noEmit` against source and tests. |
+| `npm run build` | Bundles the action into `dist/action.cjs` with esbuild. |
+| `npm test` | Compiles tests with `tsconfig.test.json` and runs them with `node --test`. |
+| `npm run check` | Runs `typecheck`, then `build`, then `test`. |
 
-Verified by `npm run check` (typecheck, build, 62 tests): configuration validation, diff and context selection, finding reconciliation and false-positive tracking, deterministic scanners, OSV and Semgrep integration, AI provider selection/fallback/rate-limit/structured validation against local HTTP servers, end-to-end review flow across commits with persistent history, issue classification and guards, and repository intelligence report generation.
+Tests use real local HTTP fake GitHub, AI, and OSV servers rather than module mocks. Rebuild `dist/action.cjs` with `npm run build` before committing source changes. Generated test output and local `.protocol-state` files are ignored.
 
-Live GitHub Actions verification in `XiONDiGiTaL/protocol`:
+### Contributing
 
-- CI passed on `main` and on the self-test pull requests.
-- PR #2: a manual `workflow_dispatch` review at commit `bc6ab72` posted one high-severity deterministic finding as an inline comment on `selftest/unsafe-example.js:3` and set `PRØTOCOL / Review` to `failure`. A later `synchronize` commit `0945e5d` posted review run 2 with the finding marked resolved, no duplicate inline comment, and a `success` check.
-- PR #3: the `pull_request` `opened` event automatically ran the reusable review workflow (review posted, zero findings, `success` check); closing and reopening it ran the `reopened` event and skipped the already-reviewed commit cleanly.
-- Issues #1 and #4: the `issues.opened` event ran classification directly and then through the reusable workflow. With no AI key configured, PRØTOCOL logged that classification was unavailable, applied no labels, posted no comments, and left existing labels untouched. Editing issue #1 did not trigger any run.
-- Repository intelligence dispatched successfully through the reusable workflow and uploaded the `protocol-intelligence-report` artifact; no existing issue was modified.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Contributions should preserve the project's core guarantees:
 
-Not live-verified: AI inference and AI label assignment against OpenRouter or Groq (no provider key was available), Semgrep execution in the runner (not installed, so it was skipped), and the optional `pull_request_target` fork lane (requires an event-policy opt-in and is not used by this repository's own workflows). Provider availability, free-tier model access, and rate limits can change outside PRØTOCOL's control. See [CHANGELOG.md](CHANGELOG.md) and [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md).
+- deterministic checks continue to work without AI;
+- pull request code is never executed by review workflows;
+- existing issues are never modified, relabeled, backfilled, or reclassified;
+- labels are never removed or replaced, and missing labels are not created by default;
+- secrets are never logged or sent to inference providers;
+- behavior changes include tests and documentation or changelog updates where appropriate.
 
-## Documentation
+Use clear, focused commit messages and the repository's identity conventions. Do not add AI co-author trailers or automated assistant signatures.
 
-- [Workflow installation and GitHub event policy](docs/WORKFLOWS.md)
-- [Configuration reference](docs/CONFIGURATION.md)
-- [AI providers and free-model policy](docs/PROVIDERS.md)
-- [Implementation plan and research](docs/IMPLEMENTATION_PLAN.md)
-- [Security policy](SECURITY.md)
-- [Contributing](CONTRIBUTING.md)
-- [Changelog](CHANGELOG.md)
+### Bug reports and security reports
+
+- **Bugs and feature requests:** open a GitHub issue with reproduction steps, expected behavior, actual behavior, and environment details. The repository's own issue workflow may classify a newly opened issue if AI is configured; add labels manually when needed.
+- **Security vulnerabilities:** do not open a public issue. Use the private reporting process in [SECURITY.md](SECURITY.md).
+
+## Project structure
+
+```text
+.
+├── .github/
+│   ├── protocol.yml                  # Repository configuration sample
+│   └── workflows/
+│       ├── ci.yml                    # Typecheck, build, and tests
+│       ├── review.yml                # Reusable PR review workflow
+│       ├── issues.yml                # Reusable issue classification workflow
+│       ├── intelligence.yml          # Reusable repository intelligence workflow
+│       ├── self-review.yml           # This repository's PR review caller
+│       ├── self-issues.yml           # This repository's issue classification caller
+│       └── self-intelligence.yml     # This repository's intelligence caller
+├── action.yml                        # GitHub Action metadata (Node 24 runtime)
+├── assets/
+│   ├── protocol-logo.svg             # Transparent PRØTOCOL wordmark
+│   ├── protocol-logo.png             # Transparent PNG export
+│   ├── protocol-mark.svg             # Standalone Ø mark
+│   ├── protocol-mark.png             # Standalone mark PNG export
+│   └── banner.svg                    # Repository banner artwork
+├── dist/
+│   └── action.cjs                    # Bundled action entry point
+├── docs/
+│   ├── CONFIGURATION.md              # Full configuration reference
+│   ├── IMPLEMENTATION_PLAN.md        # Research, plan, and acceptance status
+│   ├── PROVIDERS.md                  # AI provider and free-model policy
+│   ├── RELEASE_NOTES_v1.0.0.md       # v1.0.0 release notes
+│   └── WORKFLOWS.md                  # Installation and GitHub event policy
+├── scripts/
+│   ├── build.mjs                     # esbuild bundle script
+│   └── test.mjs                      # Test compilation and runner script
+├── src/
+│   ├── action.ts                     # Event planning, inputs, routing, outputs
+│   ├── main.ts                       # Action entry point and error boundary
+│   ├── config.ts                     # Configuration schema and validation
+│   ├── github.ts                     # GitHub REST client
+│   ├── review.ts                     # PR intelligence pipeline
+│   ├── issues.ts                     # Issue intelligence pipeline
+│   ├── intelligence.ts               # Repository intelligence report
+│   ├── reporting.ts                  # Comment formatting and state markers
+│   ├── findings.ts                   # Fingerprints, reconciliation, dedupe
+│   ├── context.ts                    # Repository context retrieval
+│   ├── diff.ts                       # Unified diff parsing and anchoring
+│   ├── types.ts                      # Shared types
+│   ├── util.ts                       # Redaction, sanitization, helpers
+│   ├── logger.ts                     # Secret-masking logger
+│   ├── ai/
+│   │   ├── provider.ts               # Provider selection, fallback, retries
+│   │   ├── review.ts                 # PR review prompts and validation
+│   │   └── classify.ts               # Issue classification prompts and validation
+│   └── static/
+│       ├── secrets.ts                # Secret scanner
+│       ├── patterns.ts               # Unsafe pattern scanner
+│       ├── semgrep.ts                # Optional Semgrep integration
+│       └── dependencies.ts           # Manifest parsers and OSV queries
+├── templates/
+│   ├── protocol.yml                  # Single-workflow install
+│   ├── protocol-review.yml           # Reusable review caller
+│   ├── protocol-issues.yml           # Reusable issue caller
+│   ├── protocol-intelligence.yml     # Reusable intelligence caller
+│   └── protocol-review-target.yml    # Optional trusted fork lane
+├── test/                             # Automated tests and local fake servers
+├── package.json
+├── tsconfig.json
+├── tsconfig.test.json
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── LICENSE                           # Apache License 2.0
+├── NOTICE
+├── README.md
+└── SECURITY.md
+```
+
+## Roadmap
+
+### Current capabilities — v1.0.0
+
+- Original GitHub-native action with Node 24 runtime and validated configuration.
+- PR Intelligence: deterministic checks, optional free-first AI review, inline comments, check runs, policies, persistent history, deduplication, resolution and regression tracking, and false-positive fingerprints.
+- Issue Intelligence: newly opened issue classification only, existing-label preference, confidence thresholds, optional multi-label and comment support, optional configured label creation, and strict no-escalation guards for existing issues.
+- Repository Intelligence: recurring issue and review patterns, unresolved findings, relationships, regressions, step summary, report file, and artifact upload through templates.
+- Reusable workflows, single-workflow template, optional trusted fork lane, and full documentation.
+- Automated tests (`npm run check`) and live GitHub Actions verification of deterministic PR review, event triggers, issue guards, and intelligence reporting. Live AI provider inference is not verified in this repository because no provider key is stored here.
+
+### Planned and exploratory — not in v1.0.0
+
+The following are future development opportunities, not committed features or current functionality:
+
+- Richer repository health metrics and trend reporting.
+- Additional deterministic language linters beyond Semgrep and existing repository checks.
+- More detailed issue-template field extraction and classification refinements.
+- Additional cross-repository and multi-repository intelligence summaries.
+- Expanded export formats for intelligence reports.
+
+The project will continue to prioritize deterministic usefulness, least-privilege GitHub execution, and transparent AI behavior. See [CHANGELOG.md](CHANGELOG.md) and [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md) for release status and verification details.
 
 ## License
 
-Apache-2.0. Copyright 2026 XiØN / XiONDiGiTaL. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
+PRØTOCOL is licensed under the **Apache License, Version 2.0**.
+
+- [LICENSE](LICENSE)
+- [NOTICE](NOTICE)
+
+Copyright 2026 XiØN / XiONDiGiTaL.
+
+## Credits
+
+**Created and maintained by XiØN / XiONDiGiTaL.**
+
+- GitHub: [https://github.com/XiONDiGiTaL](https://github.com/XiONDiGiTaL)
+- Project: [https://github.com/XiONDiGiTaL/protocol](https://github.com/XiONDiGiTaL/protocol)
+
+PRØTOCOL is an independent implementation. It does not include or derive source code from OpenRabbit or other automated review projects; see [NOTICE](NOTICE) and [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for research notes and third-party dependency licenses.
 
 ---
 
-**PRØTOCOL** · Every change has a standard. Every review enforces it.
+<p align="center">
+  <img src="assets/protocol-mark.svg" alt="PRØTOCOL mark" width="56">
+</p>
+
+<p align="center"><strong>PRØTOCOL</strong> · Every change has a standard. Every review enforces it.</p>

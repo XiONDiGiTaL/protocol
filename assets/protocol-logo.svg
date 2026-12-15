@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 300" role="img" aria-label="PRØTOCOL">
+  <title>PRØTOCOL</title>
+  <g transform="translate(209 88)" fill="none" stroke="#E54835" stroke-width="16" stroke-linecap="butt" stroke-linejoin="miter">
+    <!-- P -->
+    <path d="M8 120V8H48L74 34V44L48 70H8"/>
+    <!-- R -->
+    <path d="M102 120V8H142L168 34V44L142 70H102M140 70L174 120"/>
+    <!-- Ø: two open ring arcs bridged by a diagonal slash -->
+    <g transform="translate(210 0)">
+      <path d="M40 8H72L104 40V68"/>
+      <path d="M72 112H40L8 80V52"/>
+      <path d="M0 6L112 116" stroke-width="20"/>
+    </g>
+    <!-- T -->
+    <path d="M342 8H426M384 8V120"/>
+    <!-- O -->
+    <path d="M482 8H512L540 36V84L512 112H482L454 84V36Z"/>
+    <!-- C -->
+    <path d="M646 28L624 8H604L576 36V84L604 112H624L646 92"/>
+    <!-- O -->
+    <path d="M708 8H738L766 36V84L738 112H708L680 84V36Z"/>
+    <!-- L -->
+    <path d="M802 0V112H862"/>
+  </g>
+</svg>
