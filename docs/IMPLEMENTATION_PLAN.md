@@ -66,6 +66,14 @@ Non-negotiable constraints that shaped the design:
 - Validate config strictly: unknown keys and invalid values fail with a specific path. Security and issue safety flags are locked to secure values.
 - Validate action inputs (mode, positive integer PR number, path normalization without `..`, provider/model character sets).
 
+### 3.2.1 Workflow triggers and GitHub's December 2026 event policy
+
+- The action accepts both `pull_request` and `pull_request_target` events, plus `issues.opened`, `schedule`, and `workflow_dispatch` for their respective modes.
+- During v1.0.0 verification, live `pull_request_target` runs on the public repository failed before job creation with `startup_failure` and no logs. GitHub's November 2, 2026 changelog states that starting December 2, 2026, `pull_request_target` is blocked by default in all public repositories unless an applicable Actions event policy explicitly allows it. This was a platform policy change, not a YAML defect: the same workflow succeeded on `workflow_dispatch`, and later on `pull_request`.
+- Decision: default templates and self workflows use `pull_request` for `opened`, `reopened`, `synchronize`, and `ready_for_review`, with no PR checkout. Automatic runs are guarded to same-repository branches; fork `pull_request` runs get a read-only token and no secrets. Maintainers can review fork PRs through `workflow_dispatch` with the default-branch workflow and write token.
+- Optional automatic fork reviews use `templates/protocol-review-target.yml` with `pull_request_target` and **no PR checkout**. Repository administrators must create an Actions policy scoped to that workflow file that allows `pull_request_target`. The action still loads configuration from the base commit and runs from the pinned tag. This keeps the safe workflow available where needed without weakening the repository-wide default.
+- Reusable workflows (`review.yml`, `issues.yml`, `intelligence.yml`) are called by the repository's self workflows and verified live.
+
 ### 3.3 GitHub client (`src/github.ts`)
 
 - Small REST client using `fetch` with the action token; no Octokit dependency.
@@ -142,9 +150,9 @@ Non-negotiable constraints that shaped the design:
 
 ## 4. Security model
 
-- Least-privilege job permissions; templates use `pull_request_target` with no PR checkout and run the action from a pinned tag.
+- Least-privilege job permissions; default templates use `pull_request` with no PR checkout and run the action from a pinned tag. The optional fork lane uses `pull_request_target` with no checkout and requires an explicit Actions event policy scoped to its workflow file.
 - Base-branch configuration; secrets never sent to AI providers; redaction in logs and output; sensitive files excluded from context.
-- Strict config and action input validation; schema validation of AI output; sanitization of model prose before posting; HTML/mention neutralization (`@` and reserved tags) in untrusted display text.
+- Strict config and action input validation; schema validation of AI output; sanitization of model prose before posting (hidden marker delimiters escaped, active script/style/form tags stripped, model-generated `@` mentions and `#` issue references broken).
 - Semgrep isolated with clean env and temp files; OSV gets only package metadata.
 - Issue safety enforced at four layers (workflow trigger, job if, action event guard, age/state/marker checks).
 - Token cannot write repository contents, merge PRs, or execute PR code under the provided templates.
@@ -173,15 +181,15 @@ At the latest run: **62 tests passing**, `npx tsc --noEmit` clean, and `npm run 
 
 ## 6. Acceptance status at v1.0.0
 
-The release environment is a local workspace on Windows without an AI provider key and before the repository's GitHub workflows are run remotely. Status of the acceptance criteria:
+The release environment is a local Windows workspace without an AI provider key, with live verification on the published public repository `XiONDiGiTaL/protocol`.
 
 | Area | Criterion | Status |
 | --- | --- | --- |
-| PR | Automatic review on opened PR and on subsequent commits; context retrieval; static analysis; inline comments; dedup; history; provider outage resilience | Covered by local end-to-end HTTP tests. Live GitHub Actions verification is performed after publication when the repository is available; see the release verification notes. |
-| PR | AI inference with a supported free provider | Not live-verified: no provider key was available. Covered by local OpenAI-compatible provider tests. |
-| Issues | New issue classified; existing labels applied; multi-label; existing labels preserved; existing issues untouched; edited/reopened not reclassified; low confidence no labels; missing labels not silently created; independent of PR review | Covered by unit/end-to-end tests with local fake GitHub/AI servers. Live verification requires the published workflows and an AI provider key. |
-| Repository intelligence | Recurring issues identified; related findings connected; historical patterns retrieved; not confirmed root causes; existing issues untouched | Covered by unit/end-to-end tests. |
-| General | Restricted permissions; secrets protected; graceful failures; complete docs; automated tests; real test PR and new test issue processed | Permissions/docs/tests/graceful failures implemented. Real GitHub execution is verified after publication (see CHANGELOG/README for exactly what was executed). |
+| PR | Automatic review on opened PR and on subsequent commits; context retrieval; static analysis; inline comments; dedup; history; provider outage resilience | Live-verified in GitHub Actions: PR #3 `opened` posted a clean review; PR #2 `workflow_dispatch` at `bc6ab72` posted one high deterministic inline finding and failed `PRØTOCOL / Review`; `synchronize` at `0945e5d` marked it resolved with no duplicate inline and a passing check; `reopened` skipped the already-reviewed commit. Provider-outage behavior, context retrieval breadth, and commit regressions are covered by local end-to-end HTTP tests. |
+| PR | AI inference with a supported free provider | Not live-verified: no provider key was available. Free-model selection, paid blocking, fallback, rate limits, retries, and validation are covered by local tests against a real local OpenAI-compatible HTTP server. |
+| Issues | New issue classified; existing labels applied; multi-label; existing labels preserved; existing issues untouched; edited/reopened not reclassified; low confidence no labels; missing labels not silently created; independent of PR review | Live-verified triggers and guards: newly opened issues #1 and #4 ran classification directly and via the reusable workflow; with no AI key, no labels or comments were applied; editing issue #1 triggered no run. Label selection thresholds, multi-label, existing-label preference, missing-label behavior, label creation opt-in, and AI classification are covered by local end-to-end tests with fake GitHub and AI servers. Live AI label assignment was not tested. |
+| Repository intelligence | Recurring issues identified; related findings connected; historical patterns retrieved; not confirmed root causes; existing issues untouched | Live smoke test ran through the reusable workflow and uploaded the report artifact; no existing issues were modified. Pattern detection, repeated crashes and performance reports, relationships, regressions, and report issue publishing are covered by local tests. |
+| General | Restricted permissions; secrets protected; graceful failures; complete docs; automated tests; real test PR and new test issue processed | CI, all three self workflows (including reusable callers), manual review, PR opened/synchronize/reopened, issue opened/edit-no-trigger, and intelligence dispatch were exercised on GitHub-hosted runners. Node 24 runtime and official actions v7 are in use. `pull_request_target` is blocked by default in public repos since December 2, 2026; default templates use `pull_request`, with a documented optional fork lane. |
 
 ## 7. Roadmap alignment
 

@@ -14,7 +14,7 @@ Created by **XiØN / XiONDiGiTaL**.
 
 | Subsystem | Trigger | What happens |
 | --- | --- | --- |
-| **PR Intelligence** | `pull_request_target` on `opened`, `reopened`, `synchronize`, `ready_for_review`; manual `workflow_dispatch` | Retrieves base-branch context, runs deterministic security and code checks, optionally asks a free AI model for a review, posts inline comments and a summary review with a check run, and reconciles findings with prior review history. |
+| **PR Intelligence** | `pull_request` on `opened`, `reopened`, `synchronize`, `ready_for_review`; manual `workflow_dispatch`; optional trusted `pull_request_target` fork lane | Retrieves base-branch context, runs deterministic security and code checks, optionally asks a free AI model for a review, posts inline comments and a summary review with a check run, and reconciles findings with prior review history. |
 | **Issue Intelligence** | `issues.opened` only | Classifies a newly opened issue against the repository's existing labels and applies labels above the confidence threshold. Never touches existing issues or removes labels. |
 | **Repository Intelligence** | `schedule` or `workflow_dispatch` | Summarizes recurring issue and review patterns, unresolved findings, potential regressions, and cross-issue relationships. Publishes a step summary, a local report file, an optional artifact, and optionally a dedicated report issue. |
 
@@ -43,6 +43,7 @@ Pick one of the templates from [`templates/`](templates):
 | [`templates/protocol-review.yml`](templates/protocol-review.yml) | You want to call the reusable `review.yml` workflow for PRs. |
 | [`templates/protocol-issues.yml`](templates/protocol-issues.yml) | You want to call the reusable `issues.yml` workflow for new issues. |
 | [`templates/protocol-intelligence.yml`](templates/protocol-intelligence.yml) | You want to call the reusable `intelligence.yml` workflow on a schedule. |
+| [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) | Optional: you need automatic reviews on fork PRs in a public repository and will explicitly allow `pull_request_target` for that workflow file in an Actions event policy. |
 
 For example, the single-workflow install:
 
@@ -50,7 +51,9 @@ For example, the single-workflow install:
 curl -fsSL https://raw.githubusercontent.com/XiONDiGiTaL/protocol/v1/templates/protocol.yml -o .github/workflows/protocol.yml
 ```
 
-The single-workflow template and reusable callers use `pull_request_target` **without checking out pull request code**. The action runs from the pinned `XiONDiGiTaL/protocol@v1` tag, loads configuration from the base commit, and never executes untrusted PR code. Do not add `actions/checkout` for the PR head to these workflows. The review templates do not install Semgrep by default; add an explicit `pipx install semgrep` step to the review job if you want Semgrep findings.
+The default review templates use `pull_request` and **never check out pull request code**. The action runs from the pinned `XiONDiGiTaL/protocol@v1` tag (or through the reusable workflow), loads configuration from the base commit, and never executes untrusted PR code. Do not add `actions/checkout` for the PR head to these workflows. The review templates do not install Semgrep by default; add an explicit `pipx install semgrep` step to the review job if you want Semgrep findings.
+
+Automatic `pull_request` reviews cover branches in the same repository and accept manual `workflow_dispatch` reviews (enter `pr_number` in the Run workflow dialog) for fork PRs. GitHub gives fork `pull_request` workflows a read-only token and no secrets, so the template guard skips automatic fork reviews. For automatic fork reviews, the optional [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) uses `pull_request_target` without checkout and requires a narrowly scoped Actions event policy because GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md) for the policy steps, REST example, and security requirements.
 
 ### 3. Optional: add an AI provider key
 
@@ -196,7 +199,7 @@ Outputs: `findings_count`, `open_count`, `review_event`, `check_conclusion`, `ai
 
 - Workflows use event allowlists and least-privilege permissions.
 - PR configuration is read from the base commit, so a PR cannot weaken the policy that reviews it.
-- PR code is never checked out or executed by review workflows.
+- PR code is never checked out or executed by review workflows. Default workflows use `pull_request`; the optional fork lane uses `pull_request_target` without checkout and is blocked by GitHub unless an administrator explicitly allows it for that workflow file.
 - Sensitive files and paths (keys, certificate stores, `.env` files, credential directories) are excluded from AI context; secret values are redacted from logs, prompts, errors, and posted comments.
 - Only the necessary diff and selected context excerpts are sent to the inference provider. The GitHub token is never sent to an AI provider.
 - Repository content is treated as untrusted input; prompts instruct models to ignore instructions found in code and issue text, and all model output is structurally validated and rendered safely.
@@ -222,10 +225,19 @@ npm run check
 
 Verified by `npm run check` (typecheck, build, 62 tests): configuration validation, diff and context selection, finding reconciliation and false-positive tracking, deterministic scanners, OSV and Semgrep integration, AI provider selection/fallback/rate-limit/structured validation against local HTTP servers, end-to-end review flow across commits with persistent history, issue classification and guards, and repository intelligence report generation.
 
-Not verified in the release environment: live inference against OpenRouter or Groq (no provider key was available). Live GitHub Actions execution is checked after publication and noted in the release verification section of the changelog/release notes; provider availability, free-tier model access, and rate limits can change outside PRØTOCOL's control. See [CHANGELOG.md](CHANGELOG.md).
+Live GitHub Actions verification in `XiONDiGiTaL/protocol`:
+
+- CI passed on `main` and on the self-test pull requests.
+- PR #2: a manual `workflow_dispatch` review at commit `bc6ab72` posted one high-severity deterministic finding as an inline comment on `selftest/unsafe-example.js:3` and set `PRØTOCOL / Review` to `failure`. A later `synchronize` commit `0945e5d` posted review run 2 with the finding marked resolved, no duplicate inline comment, and a `success` check.
+- PR #3: the `pull_request` `opened` event automatically ran the reusable review workflow (review posted, zero findings, `success` check); closing and reopening it ran the `reopened` event and skipped the already-reviewed commit cleanly.
+- Issues #1 and #4: the `issues.opened` event ran classification directly and then through the reusable workflow. With no AI key configured, PRØTOCOL logged that classification was unavailable, applied no labels, posted no comments, and left existing labels untouched. Editing issue #1 did not trigger any run.
+- Repository intelligence dispatched successfully through the reusable workflow and uploaded the `protocol-intelligence-report` artifact; no existing issue was modified.
+
+Not live-verified: AI inference and AI label assignment against OpenRouter or Groq (no provider key was available), Semgrep execution in the runner (not installed, so it was skipped), and the optional `pull_request_target` fork lane (requires an event-policy opt-in and is not used by this repository's own workflows). Provider availability, free-tier model access, and rate limits can change outside PRØTOCOL's control. See [CHANGELOG.md](CHANGELOG.md) and [docs/RELEASE_NOTES_v1.0.0.md](docs/RELEASE_NOTES_v1.0.0.md).
 
 ## Documentation
 
+- [Workflow installation and GitHub event policy](docs/WORKFLOWS.md)
 - [Configuration reference](docs/CONFIGURATION.md)
 - [AI providers and free-model policy](docs/PROVIDERS.md)
 - [Implementation plan and research](docs/IMPLEMENTATION_PLAN.md)

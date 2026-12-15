@@ -29,8 +29,15 @@ First production release.
   - Optional dedicated report issue when `publish_report: true`; default posts a workflow step summary and writes `.protocol-state/protocol-report.md`.
 - **Action and configuration**
   - Single Node 24 JavaScript action (`dist/action.cjs`) with validated `.github/protocol.yml` configuration loaded from the base commit for PRs.
-  - Least-privilege workflow templates for review, issues, and intelligence, plus a single-workflow install and reusable workflow callers.
+  - Least-privilege workflow templates for review, issues, and intelligence, plus a single-workflow install and reusable workflow callers. Default review workflows use `pull_request` for same-repository branches and `workflow_dispatch` for maintainer reviews; an optional `pull_request_target` fork lane template documents the narrowly scoped Actions event policy required since GitHub's December 2, 2026 public-repository default block.
+  - Node 24 action runtime and official GitHub Actions v7 in the repository workflows.
   - Open-source CI (`npm run check`) with 62 automated tests using local fake GitHub, AI, and OSV HTTP servers.
+
+### Verification
+
+- `npm run check`: typecheck, build, and 62/62 tests passed.
+- Live GitHub Actions on `XiONDiGiTaL/protocol`: CI passed on `main` and test PRs; manual `workflow_dispatch` review posted an inline high-severity deterministic finding and a failing `PRØTOCOL / Review` check; a later `synchronize` commit resolved the finding with no duplicate inline comment and a successful check; a new PR's `opened` event ran the reusable review workflow successfully; a reopen event skipped the already-reviewed commit; newly opened issues #1 and #4 ran classification through the direct and reusable workflows and, with no AI key, applied no labels and left existing issues untouched; editing issue #1 triggered no run; repository intelligence ran through the reusable workflow and uploaded the report artifact.
+- Not live-verified: AI inference and AI label assignment (no provider key), Semgrep in the hosted runner (not installed; skipped), and the optional `pull_request_target` fork lane (requires an explicit event policy; not used by this repository's own workflows).
 
 ### Known limitations
 
