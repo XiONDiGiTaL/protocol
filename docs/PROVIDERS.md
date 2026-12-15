@@ -10,21 +10,25 @@ AI is optional for PR review and repository intelligence, and required for issue
 | --- | --- | --- | --- |
 | `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter/free` uses the free model router directly. `auto` lists `/models` and keeps only zero-price or `:free` models. Explicit `:free` IDs are accepted. Explicit other IDs are verified as free or blocked. |
 | `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `auto` lists `/models` and selects the first available known free-tier candidate. Explicit models must be in the known free-tier candidate list and be available. |
+| `nvidia` | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` | `auto` lists `/models` and selects the first available known free-endpoint candidate. Explicit models must be in the known free-endpoint list and be available. |
 | `custom` | `pull_requests.ai.base_url` (required) | `pull_requests.ai.providers.custom.api_key_env` or `api_key_env`, default `PROTOCOL_AI_API_KEY` | No auto selection. Requires an explicit model. Remote endpoints require `free_confirmed: true`. |
 
-Default provider order is OpenRouter first, then Groq. You can configure `priority` explicitly and give each provider its own model and settings:
+Default provider order is OpenRouter first, then Groq. You can configure `priority` explicitly and give each provider its own model and settings. Add `nvidia` to use NVIDIA's free endpoints as a primary or fallback provider:
 
 ```yaml
 pull_requests:
   ai:
     enabled: true
     free_only: true
-    priority: [openrouter, groq]
+    priority: [openrouter, groq, nvidia]
     providers:
       openrouter:
         enabled: true
         model: openrouter/free
       groq:
+        enabled: true
+        model: auto
+      nvidia:
         enabled: true
         model: auto
 ```
@@ -49,6 +53,13 @@ Free provider quotas and model availability are controlled by the providers, not
 3. Use a model on Groq's free tier. Free-tier eligibility and limits depend on your Groq account and can change.
 4. See the [Groq documentation](https://console.groq.com/docs) for current rate limits and model availability.
 
+### NVIDIA
+
+1. Sign in at [build.nvidia.com](https://build.nvidia.com/).
+2. Open the [models catalog](https://build.nvidia.com/models) and choose a model marked **Free Endpoint**.
+3. Click **Generate API Key** or **Get API Key**, then copy the key. The same key authenticates calls to `https://integrate.api.nvidia.com/v1`.
+4. NVIDIA's free tier is for prototyping and evaluation, with rate limits (up to about 40 requests per minute for most models) and no per-token billing for free endpoints. See NVIDIA's FAQ and the [NVIDIA Technology Access Terms of Use](https://developer.nvidia.com/legal/terms) for current limits, data handling, and permitted use.
+
 Never commit keys. Never put keys directly in workflow YAML or `.github/protocol.yml`.
 
 ## Add keys to GitHub Actions secrets
@@ -57,7 +68,7 @@ Use repository or organization secrets:
 
 1. Open the repository on GitHub.
 2. Go to **Settings → Secrets and variables → Actions → New repository secret**.
-3. Add `OPENROUTER_API_KEY` and/or `GROQ_API_KEY` with a free provider key.
+3. Add `OPENROUTER_API_KEY`, `GROQ_API_KEY`, and/or `NVIDIA_API_KEY` with a free provider key.
 4. For organization secrets, define them under the organization's **Settings → Secrets and variables → Actions** and grant repository access.
 5. The templates already pass these secrets to the action:
 
@@ -70,12 +81,13 @@ Use repository or organization secrets:
   env:
     OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+    NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
     PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
 ```
 
 Key resolution for each provider:
 
-1. The provider-specific environment variable (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the configured `api_key_env`).
+1. The provider-specific environment variable (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, or the configured `api_key_env`).
 2. For the first provider only, the action's `ai_api_key` input when its environment variable is unset.
 
 Fallback providers never borrow another provider's key. Give each provider its own secret if you want it to run.
@@ -90,13 +102,15 @@ Free-only enforcement is mandatory. `free_only` must be `true`, and `allow_paid_
 - **OpenRouter `auto`**: fetches `/models`, keeps only models with zero prompt and completion pricing or a `:free` suffix, and selects a scored free model. If no free model exists, it reports `no_free_model` and does not send a chat request. If the model list cannot be retrieved, it reports `error`.
 - **OpenRouter explicit `:free` ID**: accepted as a free variant. The provider controls whether that variant remains available.
 - **OpenRouter explicit other ID**: fetches `/models`. If the model is free, it is used. If paid, it reports `paid_model_blocked`. If absent, it reports `model_unavailable`. If the model list cannot be retrieved, it fails closed with `paid_model_blocked`.
-- **Groq `auto`**: fetches `/models` and chooses the first available model from the built-in known free-tier list: `llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `deepseek-r1-distill-llama-70b`, `gemma2-9b-it`, and `mixtral-8x7b-32768`. Groq does not expose pricing metadata through its OpenAI-compatible API, so PRØTOCOL only accepts this known list.
+- **Groq `auto`**: fetches `/models` and chooses the first available model from the built-in known free-tier list: `llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `deepseek-r1-distill-llama-70b`, `gemma2-9b-it`, and `mixtral-8x7b-32768`. Groq's OpenAI-compatible API does not expose an account free-tier marker, so PRØTOCOL only accepts this known list.
 - **Groq explicit model**: must be in the known free-tier list and present in `/models`. Unknown or unavailable models fail closed with `paid_model_blocked` or `model_unavailable`.
+- **NVIDIA `auto`**: fetches `/models` and chooses the first available model from the built-in known free-endpoint list: `nvidia/nemotron-3.5-lightning-30b-a3b`, `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, `poolside/laguna-xs-2.1`, and `stepfun-ai/step-5-preview`. NVIDIA's OpenAI-compatible `/models` endpoint does not expose pricing or a free marker, so PRØTOCOL only accepts this known free-endpoint list.
+- **NVIDIA explicit model**: must be in the known free-endpoint list and present in `/models`. Unknown or unavailable models fail closed with `paid_model_blocked` or `model_unavailable`. If `/models` cannot be retrieved, it reports `error`.
 - **Custom endpoint**: no automatic model selection. Remote endpoints require `providers.custom.free_confirmed: true`; localhost endpoints are allowed for local testing. Unconfirmed remote endpoints fail closed with `unverified_model_blocked`. Only set `free_confirmed: true` for an endpoint you know provides free inference; PRØTOCOL cannot verify its pricing.
 
 ## Quotas, rate limits, and availability
 
-PRØTOCOL does not buy credits, upgrade accounts, enable billing, bypass rate limits, rotate keys to evade quotas, or promise a fixed number of free reviews. Free providers may change model availability, pricing, context limits, rate limits, and usage policies at any time. PRØTOCOL re-checks provider model lists where required on each request and never assumes a model remains free or available indefinitely.
+PRØTOCOL does not buy credits, upgrade accounts, enable billing, bypass rate limits, rotate keys to evade quotas, or promise a fixed number of free reviews. Free providers may change model availability, pricing, context limits, rate limits, and usage policies at any time. PRØTOCOL re-checks provider model lists where required on each request and never assumes a model remains free or available indefinitely. NVIDIA free endpoints are trial/prototype endpoints controlled by NVIDIA; the built-in allowlist may need updates when NVIDIA changes its free catalog, and PRØTOCOL fails closed rather than guessing.
 
 When a provider reports HTTP 429, PRØTOCOL:
 
@@ -114,11 +128,13 @@ The shared AI block configures `review`, `issues`, and `intelligence` operations
 pull_requests:
   ai:
     enabled: true
-    priority: [openrouter, groq]
+    priority: [openrouter, groq, nvidia]
     providers:
       openrouter:
         model: openrouter/free
       groq:
+        model: auto
+      nvidia:
         model: auto
     timeout_ms: 45000
     max_retries: 2
@@ -221,4 +237,4 @@ Review summaries, issue results, intelligence reports, and step summaries includ
 
 ## Local test overrides
 
-For tests and local proxies only, PRØTOCOL recognizes `PROTOCOL_OPENROUTER_BASE_URL` and `PROTOCOL_GROQ_BASE_URL`. Do not set these in production unless you trust the endpoint: they redirect provider requests, including the Authorization header, to that URL. `pull_requests.ai.base_url` or `pull_requests.ai.providers.<name>.base_url` overrides the provider base URL from validated configuration.
+For tests and local proxies only, PRØTOCOL recognizes `PROTOCOL_OPENROUTER_BASE_URL`, `PROTOCOL_GROQ_BASE_URL`, and `PROTOCOL_NVIDIA_BASE_URL`. Do not set these in production unless you trust the endpoint: they redirect provider requests, including the Authorization header, to that URL. `pull_requests.ai.base_url` or `pull_requests.ai.providers.<name>.base_url` overrides the provider base URL from validated configuration.

@@ -68,7 +68,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Review policies** — Included. Supports `comment`, `approve_when_clean`, and `request_changes`, with a safe fallback to `COMMENT` if GitHub rejects a policy event. `reactions.review_decisions` adds explicit comment-only, approve-when-clean, and high-severity request-changes controls without duplicating decisions for the same commit or approving PRØTOCOL's own PRs.
 - **Review reactions and persistent summary** — Included. Keeps one PRØTOCOL summary comment with a ✅/❌/⚠️ status badge, adds an in-progress 👀 reaction, then replaces only PRØTOCOL's own previous reaction with the final status. Human reactions are never modified. GitHub's API has only eight native reaction contents, so semantic aliases map to supported reactions as documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions).
 - **AI review suggestions** — Optional (`pull_requests.ai.enabled`). AI findings are clearly labeled as unconfirmed suggestions and validated against the diff before posting.
-- **Free AI inference engine** — Included. A central provider manager routes PR review, inline finding explanations, issue classification, and repository intelligence through free hosted providers. OpenRouter (`openrouter/free` or discovered free models) and Groq (known free-tier candidates) are supported, with strict free-only enforcement, provider priority, provider-specific and per-operation models, bounded retries and backoff, timeouts, provider health tracking, safe result caching, and bounded concurrency. Paid models are blocked and no GitHub Models dependency exists.
+- **Free AI inference engine** — Included. A central provider manager routes PR review, inline finding explanations, issue classification, and repository intelligence through free hosted providers. OpenRouter (`openrouter/free` or discovered free models), Groq (known free-tier candidates), and NVIDIA (known free-endpoint candidates) are supported, with strict free-only enforcement, provider priority, provider-specific and per-operation models, bounded retries and backoff, timeouts, provider health tracking, safe result caching, and bounded concurrency. Paid models are blocked and no GitHub Models dependency exists.
 - **False-positive fingerprints** — Optional. Suppress known findings through `false_positive_fingerprints` without removing their history.
 - **Existing checks** — Included. Reads existing check runs on the pull request commit and reports their status. PRØTOCOL does not execute repository test scripts or other untrusted PR code.
 
@@ -302,7 +302,7 @@ pull_requests:
     provider: openrouter         # openrouter | groq | custom
     model: auto
     free_only: true
-    priority: [openrouter, groq]
+    priority: [openrouter, groq, nvidia]
     providers:
       openrouter:
         enabled: true
@@ -310,7 +310,10 @@ pull_requests:
       groq:
         enabled: true
         model: auto
-    fallback: [groq]
+      nvidia:
+        enabled: true
+        model: auto
+    fallback: [groq, nvidia]
     fallback_behavior: next_provider  # next_provider | fail
     timeout_ms: 45000
     max_retries: 2
@@ -395,11 +398,12 @@ AI is optional for PR review and repository intelligence, and required for issue
 | --- | --- | --- | --- |
 | `openrouter` | `model: openrouter/free` uses OpenRouter's free router directly. `model: auto` lists `/models` and selects only zero-price or `:free` models. Explicit free IDs ending in `:free` are accepted. | `OPENROUTER_API_KEY` | Paid and unverified explicit models are blocked. If the model list is unavailable, an unverified non-`:free` model is blocked. |
 | `groq` | `model: auto` lists `/models` and chooses the first available known free-tier candidate. Explicit models must be in PRØTOCOL's known free-tier candidate list and be available. | `GROQ_API_KEY` | Free-tier eligibility depends on the Groq account plan. Unverified Groq models fail closed in free-only mode. |
+| `nvidia` | `model: auto` lists `/models` and chooses the first available known free-endpoint candidate. Explicit models must be in PRØTOCOL's known free-endpoint list and be available. | `NVIDIA_API_KEY` | Uses `https://integrate.api.nvidia.com/v1`. NVIDIA's free endpoints are trial/prototype endpoints with rate limits. Unverified models fail closed. |
 | `custom` | Not available for auto selection. An explicit model is required. | `api_key_env` or `providers.custom.api_key_env`, default `PROTOCOL_AI_API_KEY` | Requires an explicit model and HTTPS base URL (HTTP only for localhost). Remote endpoints require `providers.custom.free_confirmed: true`; unconfirmed endpoints fail closed. |
 
 Default behavior:
 
-- Priority order is `openrouter` then `groq`, with `fallback_behavior: next_provider`. `providers.<name>.model` overrides a provider's top-level model, and `operations.<name>.model` overrides the primary provider model for that operation.
+- Default priority order is `openrouter` then `groq`, with `fallback_behavior: next_provider`. Add `nvidia` to `priority` or `fallback` to use NVIDIA free endpoints. The repository configuration uses `[openrouter, groq, nvidia]`. `providers.<name>.model` overrides a provider's top-level model, and `operations.<name>.model` overrides the primary provider model for that operation.
 - Free-only enforcement is mandatory. `free_only: false` and `allow_paid_models: true` are configuration errors. PRØTOCOL never selects, upgrades to, or falls back to a paid model.
 - Requests use timeouts, bounded retries with exponential backoff, `Retry-After` handling within a local wait limit, structured-output retries, provider health tracking within the run, safe result caching, and bounded concurrency. Provider failures cause fallback unless `fallback_behavior: fail`.
 - Provider outcomes are reported in the review summary, issue status, and intelligence report with a plain-language status and a cause (`provider`, `configuration`, or `protocol` validation). Rate limits and model availability are provider-controlled.
@@ -419,8 +423,8 @@ PRØTOCOL does not require credits, a paid subscription, or a proprietary review
 
 **Setup outline**
 
-1. Create a free OpenRouter key at [openrouter.ai/keys](https://openrouter.ai/keys) or a Groq key at [console.groq.com/keys](https://console.groq.com/keys). Do not use a key with broader access than needed.
-2. Add it as a repository or organization secret in GitHub Actions: **Settings → Secrets and variables → Actions → New repository secret** (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the environment variable named by `api_key_env`). The templates already pass these secrets to the action.
+1. Create a free OpenRouter key at [openrouter.ai/keys](https://openrouter.ai/keys), a Groq key at [console.groq.com/keys](https://console.groq.com/keys), or an NVIDIA free-endpoint key at [build.nvidia.com](https://build.nvidia.com/). Do not use a key with broader access than needed.
+2. Add it as a repository or organization secret in GitHub Actions: **Settings → Secrets and variables → Actions → New repository secret** (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, or the environment variable named by `api_key_env`). The templates already pass these secrets to the action.
 3. Set `pull_requests.ai.priority`, `providers.<name>.model`, and `operations` in `.github/protocol.yml` if the defaults do not fit. For `custom`, also set `base_url`, `model`, and `free_confirmed: true` for a trusted remote endpoint.
 4. Run a manual review or open a test pull request, then inspect the review summary's AI status lines.
 
@@ -433,7 +437,7 @@ Security is a design requirement of PRØTOCOL. See [SECURITY.md](SECURITY.md) fo
 - **Least privilege:** templates use top-level `permissions: {}` and job-level permissions only: review gets `contents: read`, `pull-requests: write`, `issues: write`, `checks: write`; issues gets `contents: read`, `issues: write`; intelligence gets `contents: read`, `pull-requests: read`, `issues: write`. No job receives `contents: write`.
 - **Reaction ownership:** PRØTOCOL only removes or replaces reactions authored by its own authenticated/bot identity on its own summary comment or on the issue it is classifying. Human-authored reactions are never modified. Reaction syncing is idempotent and failures are non-blocking.
 - **Secret protection:** tokens and provider keys are redacted from logs, errors, status details, prompts, and posted text. Provider keys come from GitHub Actions secrets or environment variables and are never committed. The GitHub token is never sent to AI providers. Sensitive files and paths (environment files, keys, certificates, credential directories) are excluded from AI context, and matched secret values are masked in findings.
-- **Free-only enforcement:** paid models are blocked at configuration validation and provider selection. `free_only: false` and `allow_paid_models: true` are rejected. Explicit paid or unverified OpenRouter models, unknown Groq models, and unconfirmed remote custom endpoints fail closed.
+- **Free-only enforcement:** paid models are blocked at configuration validation and provider selection. `free_only: false` and `allow_paid_models: true` are rejected. Explicit paid or unverified OpenRouter models, unknown Groq or NVIDIA models, and unconfirmed remote custom endpoints fail closed.
 - **Untrusted pull request handling:** review workflows never check out or execute pull request code. They run the action from the pinned tag or reusable workflow and load PR configuration from the base commit. Untrusted PR code is not run with privileged credentials.
 - **Prompt injection protections:** repository content, diffs, issue text, and linked issues are sent as delimited untrusted data. Prompts instruct models to ignore instructions found in that data. Model output is parsed as JSON and validated for schema, allowed categories and severities, diff-local paths and lines, confidence bounds, and bounded string lengths.
 - **Safe output handling:** AI findings are labeled as unconfirmed suggestions. Model text is sanitized before posting: hidden marker delimiters are escaped, control characters are removed, active script/style/form/iframe tags are stripped, and model-generated mentions and issue references are broken. Suggested patches are displayed for review only and are never committed.

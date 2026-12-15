@@ -25,6 +25,7 @@ pull_requests:
     priority:
       - openrouter
       - groq
+      - nvidia
     providers:
       openrouter:
         enabled: true
@@ -32,8 +33,12 @@ pull_requests:
       groq:
         enabled: true
         model: auto
+      nvidia:
+        enabled: true
+        model: auto
     fallback:
       - groq
+      - nvidia
     fallback_behavior: next_provider
     timeout_ms: 45000
     max_retries: 2

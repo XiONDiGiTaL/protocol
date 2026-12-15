@@ -101,6 +101,7 @@ function secretValues(env: NodeJS.ProcessEnv, config?: ProtocolConfig): string[]
     env.INPUT_AI_API_KEY,
     env.OPENROUTER_API_KEY,
     env.GROQ_API_KEY,
+    env.NVIDIA_API_KEY,
     env.PROTOCOL_AI_API_KEY
   ];
   if (config?.pull_requests.ai.api_key_env) values.push(env[config.pull_requests.ai.api_key_env]);

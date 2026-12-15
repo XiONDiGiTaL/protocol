@@ -8,6 +8,17 @@ on:
         required: false
         type: string
         default: '.github/protocol.yml'
+    secrets:
+      AI_API_KEY:
+        required: false
+      OPENROUTER_API_KEY:
+        required: false
+      GROQ_API_KEY:
+        required: false
+      NVIDIA_API_KEY:
+        required: false
+      PROTOCOL_AI_API_KEY:
+        required: false
 
 jobs:
   intelligence:
@@ -23,8 +34,14 @@ jobs:
         uses: XiONDiGiTaL/protocol@v1
         with:
           github_token: ${{ github.token }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
           mode: intelligence
           config_path: ${{ inputs.config_path }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
 
       - name: Upload report artifact
         if: always()

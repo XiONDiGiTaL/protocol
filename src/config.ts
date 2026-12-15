@@ -158,7 +158,7 @@ export interface ProtocolConfig {
   };
 }
 
-const PROVIDERS = ['openrouter', 'groq', 'custom'] as const;
+const PROVIDERS = ['openrouter', 'groq', 'nvidia', 'custom'] as const;
 const BROAD_LABEL_NAMES = new Set([
   'bug',
   'enhancement',

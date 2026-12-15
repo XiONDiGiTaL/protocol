@@ -8091,7 +8091,7 @@ var ConfigError = class extends Error {
     this.name = "ConfigError";
   }
 };
-var PROVIDERS = ["openrouter", "groq", "custom"];
+var PROVIDERS = ["openrouter", "groq", "nvidia", "custom"];
 var BROAD_LABEL_NAMES = /* @__PURE__ */ new Set([
   "bug",
   "enhancement",
@@ -10184,6 +10184,7 @@ function severityCounts(findings) {
 // src/ai/provider.ts
 var OPENROUTER_DEFAULT = "https://openrouter.ai/api/v1";
 var GROQ_DEFAULT = "https://api.groq.com/openai/v1";
+var NVIDIA_DEFAULT = "https://integrate.api.nvidia.com/v1";
 var OPENROUTER_FREE_ROUTER = "openrouter/free";
 var GROQ_FREE_CANDIDATES = [
   "llama-3.3-70b-versatile",
@@ -10194,6 +10195,17 @@ var GROQ_FREE_CANDIDATES = [
   "deepseek-r1-distill-llama-70b",
   "gemma2-9b-it",
   "mixtral-8x7b-32768"
+];
+var NVIDIA_FREE_CANDIDATES = [
+  "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "minimaxai/minimax-m3.1-flash",
+  "z-ai/glm-5.3-flash",
+  "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "nvidia/nemotron-3-ultra-550b-a55b",
+  "nvidia/nemotron-3.5-bolt-e4b",
+  "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
+  "poolside/laguna-xs-2.1",
+  "stepfun-ai/step-5-preview"
 ];
 var ChatHttpError = class extends Error {
   constructor(message, status, retryAfterMs, aborted = false) {
@@ -10438,6 +10450,64 @@ var groqAdapter = {
     };
   }
 };
+function isKnownNvidiaFreeModel(model) {
+  return NVIDIA_FREE_CANDIDATES.includes(model);
+}
+var nvidiaAdapter = {
+  id: "nvidia",
+  defaultBaseUrl: NVIDIA_DEFAULT,
+  baseUrlEnv: "PROTOCOL_NVIDIA_BASE_URL",
+  keyEnvName: "NVIDIA_API_KEY",
+  async resolveModel({ spec, config, request }) {
+    const models = await listModels(spec, config, request);
+    if (models === null) {
+      return adapterFailure(
+        spec,
+        "error",
+        "Could not retrieve the NVIDIA model list to verify free-endpoint eligibility and availability.",
+        "provider"
+      );
+    }
+    const available = new Set(models.map((model) => String(model.id ?? "")));
+    if (spec.model === "auto") {
+      const selected = NVIDIA_FREE_CANDIDATES.find((candidate) => available.has(candidate));
+      if (!selected) {
+        return adapterFailure(
+          spec,
+          "no_free_model",
+          "No known NVIDIA free-endpoint model is available on this account.",
+          "provider"
+        );
+      }
+      return {
+        ok: true,
+        model: selected,
+        detail: "NVIDIA free-endpoint availability is controlled by NVIDIA; PR\xD8TOCOL selected only a known free-endpoint candidate."
+      };
+    }
+    if (!isKnownNvidiaFreeModel(spec.model)) {
+      return adapterFailure(
+        spec,
+        "paid_model_blocked",
+        `Model "${spec.model}" is not in PR\xD8TOCOL's known NVIDIA free-endpoint model list. Free-only mode blocks unverified models.`,
+        "configuration"
+      );
+    }
+    if (!available.has(spec.model)) {
+      return adapterFailure(
+        spec,
+        "model_unavailable",
+        `Model "${spec.model}" is not available on this NVIDIA account.`,
+        "provider"
+      );
+    }
+    return {
+      ok: true,
+      model: spec.model,
+      detail: "NVIDIA explicit free-endpoint candidate verified against the available model list."
+    };
+  }
+};
 var customAdapter = {
   id: "custom",
   defaultBaseUrl: "",
@@ -10469,6 +10539,7 @@ var customAdapter = {
 var ADAPTERS = {
   openrouter: openRouterAdapter,
   groq: groqAdapter,
+  nvidia: nvidiaAdapter,
   custom: customAdapter
 };
 function isLocalBaseUrl(baseUrl) {
@@ -10483,6 +10554,7 @@ function keyEnvFor(kind, config, providerApiKeyEnv) {
   if (providerApiKeyEnv) return providerApiKeyEnv;
   if (kind === "openrouter") return "OPENROUTER_API_KEY";
   if (kind === "groq") return "GROQ_API_KEY";
+  if (kind === "nvidia") return "NVIDIA_API_KEY";
   return config.api_key_env ?? "PROTOCOL_AI_API_KEY";
 }
 function resolveOperationConfig(config, operation) {
@@ -10507,7 +10579,7 @@ function specsFor(config, operation, apiKeyInput, env) {
   const opConfig = config.operations?.[operation];
   return order.map((name, index) => {
     const isPrimary = index === 0;
-    const kind = name === "openrouter" || name === "groq" ? name : "custom";
+    const kind = name === "openrouter" || name === "groq" || name === "nvidia" ? name : "custom";
     const adapter = ADAPTERS[kind];
     const providerConfig = config.providers?.[name] ?? {};
     const keyEnvName = keyEnvFor(kind, config, providerConfig.api_key_env);
@@ -13695,6 +13767,7 @@ function secretValues(env, config) {
     env.INPUT_AI_API_KEY,
     env.OPENROUTER_API_KEY,
     env.GROQ_API_KEY,
+    env.NVIDIA_API_KEY,
     env.PROTOCOL_AI_API_KEY
   ];
   if (config?.pull_requests.ai.api_key_env) values.push(env[config.pull_requests.ai.api_key_env]);

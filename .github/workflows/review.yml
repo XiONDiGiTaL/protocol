@@ -35,6 +35,8 @@ on:
         required: false
       GROQ_API_KEY:
         required: false
+      NVIDIA_API_KEY:
+        required: false
       PROTOCOL_AI_API_KEY:
         required: false
 
@@ -65,4 +67,5 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
           PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}

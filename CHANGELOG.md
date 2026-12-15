@@ -13,6 +13,10 @@ All notable changes to PRØTOCOL are documented in this file.
   - Added provider priority, provider-specific models and settings, per-operation settings (`review`, `issues`, `intelligence`), fallback behavior, bounded retries with exponential backoff, Retry-After support, timeouts, prompt context limits, max concurrency, per-run provider health, validated result caching, and secret-safe status reporting.
   - Repository intelligence adds optional, clearly labeled unconfirmed AI insights; deterministic report sections and review checks continue when AI is unavailable.
   - Added mocked tests for provider success and fallback, rate limits, invalid/missing keys, unavailable/paid models, timeouts, malformed output, free-only enforcement, secret redaction, concurrency, caching, custom endpoint confirmation, config validation, and intelligence AI availability.
+- **NVIDIA free-endpoint provider** (`src/ai/provider.ts`, `src/config.ts`)
+  - Added `nvidia` as a built-in OpenAI-compatible provider using `NVIDIA_API_KEY` and `https://integrate.api.nvidia.com/v1`.
+  - `model: auto` selects only the first available model from PRØTOCOL's known NVIDIA free-endpoint list. Explicit NVIDIA models must be in that list and available; unverified or unavailable models fail closed.
+  - Added `NVIDIA_API_KEY` to action secret redaction and workflow/template environments, and updated configuration validation, docs, and tests.
 - **Pull request reaction lifecycle and persistent summary comment** (`src/reactions.ts`, `src/review.ts`, `src/github.ts`)
   - Creates or identifies one PRØTOCOL summary comment marked with `<!-- protocol:pr-summary:v1 -->`, adds an in-progress 👀 reaction, and updates the same comment across commits.
   - Clean reviews get a ✅ summary badge and completion reaction; changes-required reviews get ❌ with a severity table and link to the detailed review; warning-only reviews get ⚠️ and clearly distinguish non-blocking warnings.

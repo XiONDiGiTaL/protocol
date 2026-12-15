@@ -42,10 +42,10 @@ pull_requests:
     include_existing_checks: true
   ai:
     enabled: true
-    provider: openrouter             # openrouter | groq | custom (legacy primary selector)
+    provider: openrouter             # openrouter | groq | nvidia | custom (legacy primary selector)
     model: auto                      # auto | openrouter/free | explicit free model ID
     free_only: true                  # must be true; paid models are always blocked
-    priority: [openrouter, groq]     # ordered provider priority
+    priority: [openrouter, groq, nvidia]  # ordered provider priority
     providers:
       openrouter:
         enabled: true
@@ -53,13 +53,16 @@ pull_requests:
       groq:
         enabled: true
         model: auto                  # auto or a known free-tier candidate
+      nvidia:
+        enabled: true
+        model: auto                  # auto or a known free-endpoint candidate
       # custom:
       #   enabled: false
       #   model: optional-explicit-model
       #   base_url: https://example.invalid/v1
       #   api_key_env: PROTOCOL_AI_API_KEY
       #   free_confirmed: false      # true only for a trusted remote free endpoint
-    fallback: [groq]                 # legacy fallback order when priority is omitted
+    fallback: [groq, nvidia]         # legacy fallback order when priority is omitted
     fallback_behavior: next_provider # next_provider | fail
     timeout_ms: 45000                # 1000..300000
     max_retries: 2                   # 0..5
@@ -220,6 +223,7 @@ Free-only inference is mandatory:
 - `allow_paid_models: true` is rejected for backward compatibility with older configurations. `allow_paid_models: false` is accepted.
 - OpenRouter accepts `openrouter/free`, `model: auto` (zero-price or `:free` models only), and explicit `:free` or verified zero-price model IDs. Paid models are blocked.
 - Groq `model: auto` selects only known free-tier candidates. Explicit Groq models must be in PRØTOCOL's known free-tier list and available on the account; unverified models fail closed.
+- NVIDIA `model: auto` selects only known free-endpoint candidates from NVIDIA's `/models` list. Explicit NVIDIA models must be in PRØTOCOL's known free-endpoint list and available; unverified or unavailable models fail closed.
 - Custom endpoints require an explicit model. Localhost endpoints are allowed; remote endpoints require `providers.custom.free_confirmed: true`. Unconfirmed remote endpoints fail closed.
 
 ### Shared settings
@@ -227,14 +231,14 @@ Free-only inference is mandatory:
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `true` | Master switch for AI review, issue classification, and repository intelligence insights. Each operation also has its own `enabled` flag. |
-| `provider` | `openrouter` | Legacy primary provider selector (`openrouter`, `groq`, or `custom`). Used with `fallback` when `priority` is not set. |
-| `model` | `auto` | Default primary model for the first provider unless `providers.<name>.model` or an operation model overrides it. OpenRouter supports `openrouter/free`, `auto`, and free IDs; custom providers require an explicit model. |
+| `provider` | `openrouter` | Legacy primary provider selector (`openrouter`, `groq`, `nvidia`, or `custom`). Used with `fallback` when `priority` is not set. |
+| `model` | `auto` | Default primary model for the first provider unless `providers.<name>.model` or an operation model overrides it. OpenRouter supports `openrouter/free`, `auto`, and free IDs; NVIDIA supports `auto` and known free-endpoint IDs; custom providers require an explicit model. |
 | `free_only` | `true` | Must be `true`. Paid models and unverified models are blocked. |
 | `allow_paid_models` | `false` | Legacy key. Only `false` is accepted; `true` is a configuration error. |
-| `priority` | `[openrouter, groq]` | Ordered free provider priority. When omitted, PRØTOCOL uses `[provider, ...fallback]`. The first enabled provider is tried first. |
+| `priority` | `[openrouter, groq]` | Ordered free provider priority (`openrouter`, `groq`, `nvidia`, `custom`). When omitted, PRØTOCOL uses `[provider, ...fallback]`. The first enabled provider is tried first. |
 | `fallback` | `[groq]` | Legacy fallback provider list used to derive priority when `priority` is omitted. |
 | `fallback_behavior` | `next_provider` | `next_provider` tries the next eligible provider after a provider failure. `fail` stops after the first failed provider. |
-| `providers` | `{}` | Provider-specific settings keyed by `openrouter`, `groq`, or `custom`. Each accepts `enabled`, `model`, `base_url`, `api_key_env`, and `free_confirmed`. |
+| `providers` | `{}` | Provider-specific settings keyed by `openrouter`, `groq`, `nvidia`, or `custom`. Each accepts `enabled`, `model`, `base_url`, `api_key_env`, and `free_confirmed`. |
 | `timeout_ms` | `45000` | Per-request timeout. Model list requests are capped at 15 seconds. |
 | `max_retries` | `2` | Bounded retries per chat request for 429 (within the local wait cap), 5xx, timeout, and network errors. |
 | `max_retry_delay_ms` | `5000` | Maximum Retry-After wait and exponential-backoff cap. A longer Retry-After is reported as `rate_limited` and fallback is attempted. |

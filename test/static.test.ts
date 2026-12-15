@@ -237,6 +237,7 @@ test('Semgrep integration parses JSON results without exposing runtime tokens', 
   assert.equal(calls.length, 2);
   assert.equal(calls[1]?.env?.GITHUB_TOKEN, undefined);
   assert.equal(calls[1]?.env?.OPENROUTER_API_KEY, undefined);
+  assert.equal(calls[1]?.env?.NVIDIA_API_KEY, undefined);
   assert.ok(calls[1]?.args.includes('--metrics=off'));
 });
 

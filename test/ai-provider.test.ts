@@ -393,6 +393,95 @@ test('Groq explicit free-tier model must be known and available', async () => {
   }
 });
 
+test('NVIDIA free-only model checks select a known free endpoint and block unverified models', async () => {
+  const server = await startFakeAI({
+    models: [
+      { id: 'nvidia/new-unverified-model' },
+      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
+    ],
+    onChat: () => ({ content: VALID })
+  });
+  const env = {
+    NVIDIA_API_KEY: 'nvidia-key',
+    PROTOCOL_NVIDIA_BASE_URL: server.baseUrl
+  };
+  try {
+    const auto = await completeStructured({
+      config: config({ provider: 'nvidia' }),
+      env,
+      system: 'system',
+      user: 'nvidia auto',
+      validate: (value) => value as { ok: boolean }
+    });
+    assert.equal(auto.ok, true);
+    assert.equal(auto.provider, 'nvidia');
+    assert.equal(auto.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+    assert.equal(server.ai.chatBodies[0]?.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
+    assert.equal(server.ai.requests[0]?.headers.authorization, 'Bearer nvidia-key');
+    assert.equal(auto.status.providers[0]?.outcome, 'success');
+    assert.match(String(auto.status.providers[0]?.detail), /NVIDIA free-endpoint/i);
+
+    const blocked = await completeStructured({
+      config: config({ provider: 'nvidia', model: 'nvidia/new-unverified-model' }),
+      env,
+      system: 'system',
+      user: 'nvidia unknown',
+      validate: (value) => value
+    });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.status.providers[0]?.outcome, 'paid_model_blocked');
+    assert.match(String(blocked.status.providers[0]?.detail), /known NVIDIA free-endpoint model list/);
+
+    const unavailable = await completeStructured({
+      config: config({ provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }),
+      env,
+      system: 'system',
+      user: 'nvidia unavailable',
+      validate: (value) => value
+    });
+    assert.equal(unavailable.ok, false);
+    assert.equal(unavailable.status.providers[0]?.outcome, 'model_unavailable');
+
+    const noKey = await completeStructured({
+      config: config({ provider: 'nvidia' }),
+      env: { PROTOCOL_NVIDIA_BASE_URL: server.baseUrl },
+      system: 'system',
+      user: 'nvidia no key',
+      validate: (value) => value
+    });
+    assert.equal(noKey.ok, false);
+    assert.equal(noKey.status.providers[0]?.outcome, 'missing_api_key');
+    assert.match(String(noKey.status.providers[0]?.detail), /NVIDIA_API_KEY/);
+    assert.equal(server.ai.chatBodies.length, 1);
+
+    server.ai.models = [{ id: 'nvidia/new-unverified-model' }];
+    const noFree = await completeStructured({
+      config: config({ provider: 'nvidia' }),
+      env,
+      system: 'system',
+      user: 'nvidia no free',
+      validate: (value) => value
+    });
+    assert.equal(noFree.ok, false);
+    assert.equal(noFree.status.providers[0]?.outcome, 'no_free_model');
+
+    server.ai.modelsStatus = 500;
+    const listFailure = await completeStructured({
+      config: config({ provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b' }),
+      env,
+      system: 'system',
+      user: 'nvidia list failure',
+      validate: (value) => value
+    });
+    assert.equal(listFailure.ok, false);
+    assert.equal(listFailure.status.providers[0]?.outcome, 'error');
+    assert.match(String(listFailure.status.providers[0]?.detail), /Could not retrieve the NVIDIA model list/);
+    assert.equal(server.ai.chatBodies.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
 test('provider priority and provider-specific and per-operation models are respected', async () => {
   const openrouter = await startFakeAI({
     models: [{ id: 'test/free-model', pricing: { prompt: '0', completion: '0' } }],

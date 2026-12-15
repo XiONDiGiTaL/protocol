@@ -14,7 +14,7 @@ inputs:
     required: false
     default: ''
   ai_provider:
-    description: 'Optional override for the first provider in pull_requests.ai.priority (openrouter, groq, or custom).'
+    description: 'Optional override for the first provider in pull_requests.ai.priority (openrouter, groq, nvidia, or custom).'
     required: false
     default: ''
   ai_model:

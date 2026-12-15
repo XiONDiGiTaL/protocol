@@ -221,8 +221,9 @@ test('custom label map replaces defaults and validates names', () => {
 test('repository protocol configuration validates with free-only AI defaults', () => {
   const repoConfig = parseConfigText(readFileSync('.github/protocol.yml', 'utf8'));
   assert.equal(repoConfig.pull_requests.ai.free_only, true);
-  assert.deepEqual(repoConfig.pull_requests.ai.priority, ['openrouter', 'groq']);
+  assert.deepEqual(repoConfig.pull_requests.ai.priority, ['openrouter', 'groq', 'nvidia']);
   assert.equal(repoConfig.pull_requests.ai.providers.openrouter?.model, 'openrouter/free');
+  assert.equal(repoConfig.pull_requests.ai.providers.nvidia?.model, 'auto');
   assert.equal(repoConfig.pull_requests.ai.operations.review.enabled, true);
 });
 
@@ -255,7 +256,7 @@ test('free-only AI engine settings validate defaults, provider priority, per-ope
     model: auto
     free_only: true
     allow_paid_models: false
-    priority: [groq, openrouter]
+    priority: [groq, openrouter, nvidia]
     providers:
       openrouter:
         model: openrouter/free
@@ -263,10 +264,13 @@ test('free-only AI engine settings validate defaults, provider priority, per-ope
       groq:
         model: auto
         enabled: true
+      nvidia:
+        model: auto
+        enabled: true
       custom:
         enabled: false
         free_confirmed: false
-    fallback: [groq]
+    fallback: [groq, nvidia]
     fallback_behavior: fail
     timeout_ms: 5000
     max_retries: 1
@@ -290,8 +294,9 @@ test('free-only AI engine settings validate defaults, provider priority, per-ope
         timeout_ms: 3000
         max_output_tokens: 1500
 `);
-  assert.deepEqual(configured.pull_requests.ai.priority, ['groq', 'openrouter']);
+  assert.deepEqual(configured.pull_requests.ai.priority, ['groq', 'openrouter', 'nvidia']);
   assert.equal(configured.pull_requests.ai.providers.openrouter?.model, 'openrouter/free');
+  assert.equal(configured.pull_requests.ai.providers.nvidia?.model, 'auto');
   assert.equal(configured.pull_requests.ai.providers.custom?.enabled, false);
   assert.equal(configured.pull_requests.ai.fallback_behavior, 'fail');
   assert.equal(configured.pull_requests.ai.max_context_chars, 10_000);
