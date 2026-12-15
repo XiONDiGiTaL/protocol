@@ -10646,7 +10646,7 @@ async function callChat(input) {
     const headers = {
       "Content-Type": "application/json",
       Authorization: `Bearer ${spec.apiKey}`,
-      "User-Agent": "PR\xD8TOCOL/1.0",
+      "User-Agent": "PROTOCOL/1.0",
       "HTTP-Referer": "https://github.com/XiONDiGiTaL/protocol",
       "X-Title": "PROTOCOL"
     };

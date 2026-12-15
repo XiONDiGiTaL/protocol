@@ -650,7 +650,7 @@ async function callChat(input: {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${spec.apiKey}`,
-      'User-Agent': 'PRØTOCOL/1.0',
+      'User-Agent': 'PROTOCOL/1.0',
       'HTTP-Referer': 'https://github.com/XiONDiGiTaL/protocol',
       'X-Title': 'PROTOCOL'
     };

@@ -418,6 +418,13 @@ test('NVIDIA free-only model checks select a known free endpoint and block unver
     assert.equal(auto.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
     assert.equal(server.ai.chatBodies[0]?.model, 'nvidia/nemotron-3.5-lightning-30b-a3b');
     assert.equal(server.ai.requests[0]?.headers.authorization, 'Bearer nvidia-key');
+    const chatRequest = server.ai.requests.find((request) => request.path.endsWith('/chat/completions'));
+    assert.equal(chatRequest?.headers['user-agent'], 'PROTOCOL/1.0');
+    assert.ok(
+      Object.values(chatRequest?.headers ?? {}).every((value) =>
+        String(value).split('').every((character) => character.charCodeAt(0) < 128)
+      )
+    );
     assert.equal(auto.status.providers[0]?.outcome, 'success');
     assert.match(String(auto.status.providers[0]?.detail), /NVIDIA free-endpoint/i);
 
