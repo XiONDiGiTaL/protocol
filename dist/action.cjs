@@ -7519,6 +7519,571 @@ ${delimiter}
   }
 }
 
+// src/reporting.ts
+var import_node_zlib = require("node:zlib");
+var STATE_MARKER = /<!--\s*protocol:state:(v[12]):([A-Za-z0-9_-]+)\s*-->/g;
+var ISSUE_MARKER = /<!--\s*protocol:issue:v1:([A-Za-z0-9_-]+)\s*-->/g;
+var INTELLIGENCE_MARKER = "<!-- protocol:intelligence:v1 -->";
+var PR_SUMMARY_MARKER = "<!-- protocol:pr-summary:v1 -->";
+function isTrustedGitHubAuthor(user, trustedLogin) {
+  const record = isRecord(user) ? user : {};
+  const login = typeof record.login === "string" ? record.login : "";
+  const type = typeof record.type === "string" ? record.type : "";
+  if (!login) return false;
+  return trustedLogin ? login === trustedLogin || trustedLogin === "github-actions[bot]" && type === "Bot" && login.endsWith("[bot]") : type === "Bot" && login.endsWith("[bot]");
+}
+function encodeStateMarker(state) {
+  let working = compactState(state);
+  let payload = (0, import_node_zlib.deflateRawSync)(Buffer.from(JSON.stringify(working), "utf8")).toString("base64url");
+  while (payload.length > 28e3 && working.findings.length > 1) {
+    const resolvedIndex = working.findings.findIndex((item) => item.status === "resolved");
+    if (resolvedIndex >= 0) {
+      working = { ...working, findings: working.findings.filter((_, index) => index !== resolvedIndex) };
+    } else {
+      working = {
+        ...working,
+        findings: working.findings.map((item) => ({
+          ...item,
+          description: truncate(item.description, 160),
+          recommendation: truncate(item.recommendation, 160)
+        }))
+      };
+      const secondPass = (0, import_node_zlib.deflateRawSync)(Buffer.from(JSON.stringify(working), "utf8")).toString("base64url");
+      if (secondPass.length <= 28e3) {
+        payload = secondPass;
+        break;
+      }
+      working = { ...working, findings: working.findings.slice(0, Math.max(1, working.findings.length - 10)) };
+    }
+    payload = (0, import_node_zlib.deflateRawSync)(Buffer.from(JSON.stringify(working), "utf8")).toString("base64url");
+  }
+  return `<!-- protocol:state:v2:${payload} -->`;
+}
+function compactState(state) {
+  return {
+    ...state,
+    findings: state.findings.slice(0, 100).map((item) => ({
+      ...item,
+      description: truncate(item.description, 500),
+      recommendation: truncate(item.recommendation, 500)
+    }))
+  };
+}
+function parseStateFinding(value) {
+  if (!isRecord(value)) return null;
+  if (typeof value.fingerprint !== "string" || value.source !== "deterministic" && value.source !== "ai" || typeof value.category !== "string" || !CATEGORIES.includes(value.category) || typeof value.severity !== "string" || !SEVERITIES.includes(value.severity) || typeof value.path !== "string" || typeof value.line !== "number" || typeof value.description !== "string" || typeof value.recommendation !== "string" || typeof value.confidence !== "number" || typeof value.firstSeenSha !== "string" || typeof value.lastSeenSha !== "string" || value.status !== "open" && value.status !== "resolved" && value.status !== "false_positive") {
+    return null;
+  }
+  return {
+    fingerprint: value.fingerprint,
+    source: value.source,
+    category: value.category,
+    severity: value.severity,
+    path: value.path,
+    line: value.line,
+    ...typeof value.endLine === "number" ? { endLine: value.endLine } : {},
+    description: value.description,
+    recommendation: value.recommendation,
+    confidence: value.confidence,
+    ...typeof value.ruleId === "string" ? { ruleId: value.ruleId } : {},
+    firstSeenSha: value.firstSeenSha,
+    lastSeenSha: value.lastSeenSha,
+    status: value.status,
+    ...value.regression === true ? { regression: true } : {}
+  };
+}
+function parseStateMarker(body) {
+  const matches = [...body.matchAll(STATE_MARKER)];
+  const last = matches[matches.length - 1];
+  if (!last?.[1] || !last[2]) return null;
+  try {
+    const raw = last[1] === "v2" ? (0, import_node_zlib.inflateRawSync)(Buffer.from(last[2], "base64url"), { maxOutputLength: 25e4 }).toString("utf8") : base64UrlDecode(last[2]);
+    const parsed = JSON.parse(raw);
+    if (!isRecord(parsed) || parsed.version !== 1) return null;
+    if (typeof parsed.headSha !== "string" || typeof parsed.reviewedAt !== "string") return null;
+    if (!Array.isArray(parsed.findings)) return null;
+    const findings = parsed.findings.map(parseStateFinding).filter((item) => item !== null);
+    return {
+      version: 1,
+      headSha: parsed.headSha,
+      reviewedAt: parsed.reviewedAt,
+      run: typeof parsed.run === "number" && Number.isInteger(parsed.run) ? parsed.run : 1,
+      findings
+    };
+  } catch {
+    return null;
+  }
+}
+function findLatestReviewState(reviews, trustedLogin) {
+  for (let index = reviews.length - 1; index >= 0; index -= 1) {
+    const review = reviews[index];
+    if (!review || typeof review.body !== "string") continue;
+    if (!isTrustedGitHubAuthor(review.user, trustedLogin)) continue;
+    const state = parseStateMarker(review.body);
+    if (state) return state;
+  }
+  return null;
+}
+function encodeIssueMarker(marker) {
+  const payload = base64UrlEncode(JSON.stringify(marker));
+  return `<!-- protocol:issue:v1:${payload} -->`;
+}
+function parseIssueMarker(body) {
+  const matches = [...body.matchAll(ISSUE_MARKER)];
+  const last = matches[matches.length - 1];
+  if (!last?.[1]) return null;
+  try {
+    const parsed = JSON.parse(base64UrlDecode(last[1]));
+    if (!isRecord(parsed) || parsed.version !== 1) return null;
+    if (typeof parsed.issue !== "number" || !Array.isArray(parsed.labels)) return null;
+    return {
+      version: 1,
+      issue: parsed.issue,
+      labels: parsed.labels.filter((label) => typeof label === "string"),
+      ...typeof parsed.component === "string" ? { component: parsed.component } : {},
+      ...typeof parsed.summary === "string" ? { summary: parsed.summary } : {},
+      classifiedAt: typeof parsed.classifiedAt === "string" ? parsed.classifiedAt : "",
+      sha: typeof parsed.sha === "string" ? parsed.sha : ""
+    };
+  } catch {
+    return null;
+  }
+}
+function findIssueMarker(comments) {
+  for (const comment of comments) {
+    if (typeof comment.body !== "string") continue;
+    const marker = parseIssueMarker(comment.body);
+    if (marker) return marker;
+  }
+  return null;
+}
+function severityLabel(severity) {
+  return severity.charAt(0).toUpperCase() + severity.slice(1);
+}
+function sourceLabel(source) {
+  return source === "deterministic" ? "deterministic tool" : "AI suggestion (unconfirmed)";
+}
+function fencedBlock(content, language) {
+  let fence = "```";
+  while (content.includes(fence)) fence += "`";
+  return `${fence}${language}
+${content}
+${fence}`;
+}
+function formatInlineComment(classified) {
+  const { finding } = classified;
+  const lines = [];
+  const badge = finding.source === "deterministic" ? "deterministic finding" : "AI suggestion \xB7 unconfirmed";
+  lines.push(`**${severityLabel(finding.severity)} \xB7 ${finding.category} \xB7 ${badge}**`);
+  if (classified.state === "regression") {
+    lines.push("", "**Regression:** this finding was previously reported as resolved.");
+  }
+  lines.push("", finding.description, "", finding.explanation);
+  lines.push("", `**Consequences:** ${finding.consequences}`);
+  lines.push("", `**Recommendation:** ${finding.recommendation}`);
+  lines.push("", `**Confidence:** ${Math.round(finding.confidence * 100)}%${finding.ruleId ? ` \xB7 Rule: \`${sanitizeModelText(finding.ruleId, 120)}\`` : ""}`);
+  if (finding.evidence) {
+    const evidence = sanitizeModelText(finding.evidence, 400);
+    if (evidence) lines.push("", "**Observed code:**", "", fencedBlock(evidence, "text"));
+  }
+  if (finding.suggestedPatch) {
+    lines.push("", "<details><summary>Suggested patch (review before applying)</summary>", "", fencedBlock(finding.suggestedPatch, "diff"), "", "</details>");
+  }
+  lines.push(
+    "",
+    `<sub>Line and file were validated against the pull request diff before posting. Fingerprint: \`${finding.fingerprint}\`</sub>`
+  );
+  return truncate(lines.join("\n"), 12e3);
+}
+function checkEmoji(conclusion) {
+  if (!conclusion) return "pending";
+  if (["success", "neutral", "skipped"].includes(conclusion)) return conclusion;
+  if (["failure", "cancelled", "timed_out", "action_required", "startup_failure"].includes(conclusion)) return conclusion;
+  return conclusion;
+}
+function describeStatus(status) {
+  const detail = status.detail ? ` \u2014 ${status.detail}` : "";
+  return `\`${status.name}\`: ${status.status}${detail}`;
+}
+function describeAIStatus(status) {
+  const lines = [];
+  if (!status.enabled) {
+    lines.push("- AI: disabled in configuration.");
+    return lines;
+  }
+  if (status.used) {
+    const good = [...status.providers].reverse().find((provider) => provider.outcome === "success");
+    lines.push(`- AI: available (${good?.provider ?? "provider"}${good?.model ? ` / \`${good.model}\`` : ""}).`);
+    if (status.detail) lines.push(`  - ${status.detail}`);
+  } else {
+    lines.push("- AI: unavailable for this run. Deterministic analysis still ran. AI findings require human validation and are not confirmed defects.");
+    if (status.detail) lines.push(`  - ${status.detail}`);
+  }
+  for (const provider of status.providers) {
+    const causeLabel = provider.cause === "provider" ? "provider-imposed" : provider.cause === "configuration" ? "configuration" : provider.cause === "protocol" ? "PR\xD8TOCOL validation" : "status";
+    lines.push(
+      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ""}: ${provider.outcome} (${causeLabel})${provider.detail ? ` \u2014 ${provider.detail}` : ""}`
+    );
+  }
+  return lines;
+}
+function formatReviewSummary(input) {
+  const { classified, state, headSha, config } = input;
+  const open = classified.filter((item) => item.state !== "resolved" && item.state !== "false_positive");
+  const resolved = classified.filter((item) => item.state === "resolved");
+  const knownFalsePositives = state.findings.filter((item) => item.status === "false_positive").length;
+  const counts = Object.fromEntries(SEVERITIES.map((severity) => [severity, 0]));
+  for (const item of open) counts[item.finding.severity] += 1;
+  const newCount = classified.filter((item) => item.state === "new").length;
+  const existingCount = classified.filter((item) => item.state === "existing" || item.state === "persisting").length;
+  const regressionCount = classified.filter((item) => item.state === "regression").length;
+  const aiCount = open.filter((item) => item.finding.source === "ai").length;
+  const deterministicCount = open.filter((item) => item.finding.source === "deterministic").length;
+  const lines = [];
+  lines.push("## PR\xD8TOCOL Review");
+  lines.push("");
+  lines.push(`**Reviewed commit:** \`${shortSha(headSha)}\` \xB7 **Review run:** ${state.run}`);
+  lines.push(
+    `**Outcome:** ${open.length === 0 ? "No actionable findings detected" : `${open.length} open finding(s)`} \xB7 Review event: \`${input.reviewEvent}\` \xB7 Check: \`${input.checkConclusion}\``
+  );
+  if (open.length === 0) {
+    lines.push("");
+    lines.push("No actionable issues were identified in this review. This does not guarantee that the code is bug-free.");
+  }
+  lines.push("");
+  lines.push("Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.");
+  if (config.pull_requests.review.duplicate_suppression) {
+    lines.push("Previously reported open findings are not posted as duplicate inline comments. Resolved findings are tracked across commits.");
+  }
+  lines.push("");
+  lines.push("### Findings by severity");
+  lines.push("");
+  lines.push("| Severity | Open |");
+  lines.push("| --- | ---: |");
+  for (const severity of SEVERITIES) {
+    lines.push(`| ${severityLabel(severity)} | ${counts[severity]} |`);
+  }
+  lines.push("");
+  lines.push(
+    `New: **${newCount}** \xB7 Previously reported: **${existingCount}** \xB7 Regressions: **${regressionCount}** \xB7 Deterministic open: **${deterministicCount}** \xB7 AI open: **${aiCount}** \xB7 Known false positives suppressed: **${knownFalsePositives}**`
+  );
+  lines.push("");
+  if (input.aiSummary) {
+    lines.push("### AI review summary");
+    lines.push("");
+    lines.push(sanitizeModelText(input.aiSummary, 2e3));
+    lines.push("");
+  }
+  if (open.length > 0) {
+    lines.push("### Open findings");
+    lines.push("");
+    const ordered = [...open].sort((a, b) => {
+      const bySeverity = severityRank(a.finding.severity) - severityRank(b.finding.severity);
+      if (bySeverity !== 0) return bySeverity;
+      return a.finding.path.localeCompare(b.finding.path) || a.finding.line - b.finding.line;
+    });
+    const listed = ordered.slice(0, 40);
+    for (const item of listed) {
+      const { finding } = item;
+      const tag = sanitizeModelText(
+        `${severityLabel(finding.severity)} \xB7 ${finding.category} \xB7 ${sourceLabel(finding.source)}${item.state === "regression" ? " \xB7 regression" : ""}${finding.inline ? "" : " \xB7 summary only"}`,
+        140
+      );
+      lines.push(`- **${tag}** \u2014 \`${sanitizeModelText(finding.path, 200)}:${finding.line}\`: ${sanitizeModelText(finding.description, 300)}`);
+    }
+    if (ordered.length > listed.length) {
+      lines.push(`- \u2026and ${ordered.length - listed.length} more finding(s) in the repository review history.`);
+    }
+    lines.push("");
+  }
+  if (resolved.length > 0) {
+    lines.push("### Resolved since the previous review");
+    lines.push("");
+    for (const item of resolved.slice(0, 20)) {
+      const finding = item.finding;
+      lines.push(`- \`${sanitizeModelText(finding.path, 200)}:${finding.line}\` \u2014 ${sanitizeModelText(finding.description, 240)}`);
+    }
+    if (resolved.length > 20) lines.push(`- \u2026and ${resolved.length - 20} more resolved finding(s).`);
+    lines.push("");
+  }
+  lines.push("### Tests and existing checks");
+  lines.push("");
+  if (input.checks.length === 0) {
+    lines.push("- No existing check runs were visible on this commit when the review ran.");
+  } else {
+    for (const check of input.checks.slice(0, 25)) {
+      lines.push(`- ${sanitizeModelText(check.name, 120)}: ${check.status}/${checkEmoji(check.conclusion)}`);
+    }
+    if (input.checks.length > 25) lines.push(`- \u2026and ${input.checks.length - 25} more check(s).`);
+  }
+  lines.push("PR\xD8TOCOL does not run untrusted pull request code. It reports the existing CI check runs it can see for the reviewed commit.");
+  lines.push("");
+  lines.push("### Analysis status");
+  lines.push("");
+  for (const tool of input.toolStatuses) lines.push(`- ${describeStatus(tool)}`);
+  lines.push(...describeAIStatus(input.aiStatus));
+  if (input.skippedSensitive.length > 0) {
+    lines.push(`- Sensitive file content was omitted from the AI prompt: ${input.skippedSensitive.slice(0, 10).map((path4) => `\`${sanitizeModelText(path4, 120)}\``).join(", ")}${input.skippedSensitive.length > 10 ? ", \u2026" : ""}`);
+  }
+  lines.push("");
+  lines.push("### Areas needing human attention");
+  lines.push("");
+  const attention = [];
+  const critical = open.filter((item) => item.finding.severity === "critical").length;
+  const high = open.filter((item) => item.finding.severity === "high").length;
+  if (critical > 0) attention.push(`${critical} critical finding(s) require attention before merge.`);
+  if (high > 0) attention.push(`${high} high-severity finding(s) require attention before merge.`);
+  if (aiCount > 0) attention.push(`${aiCount} AI suggestion(s) need validation against the code and tests.`);
+  const failedChecks = input.checks.filter((check) => ["failure", "timed_out", "action_required", "startup_failure"].includes(check.conclusion ?? ""));
+  if (failedChecks.length > 0) attention.push(`${failedChecks.length} existing check(s) did not pass: ${failedChecks.slice(0, 5).map((check) => check.name).join(", ")}.`);
+  if (!input.aiStatus.used && input.aiStatus.enabled) attention.push("AI analysis was unavailable; deterministic results are complete for the tools that ran, but AI review is missing.");
+  const failedTools = input.toolStatuses.filter((tool) => tool.status === "failed");
+  if (failedTools.length > 0) attention.push(`Analysis tool failure(s): ${failedTools.map((tool) => tool.name).join(", ")}.`);
+  if (attention.length === 0) attention.push("No extra human attention flags beyond the findings above.");
+  for (const item of attention) lines.push(`- ${item}`);
+  lines.push("");
+  lines.push("---");
+  lines.push(`<sub>PR\xD8TOCOL analysis is advisory. No pull request was merged and no suggested patch was committed automatically.</sub>`);
+  lines.push("");
+  const marker = encodeStateMarker(state);
+  const body = truncate(lines.join("\n"), Math.max(1e3, 63e3 - marker.length));
+  return `${body}
+${marker}`;
+}
+function formatPrSummaryComment(input) {
+  const lines = [];
+  const emoji = input.emoji;
+  if (input.status === "in_progress") {
+    lines.push(`## ${emoji} PR\xD8TOCOL Review \u2014 Analysis underway`, "");
+    lines.push(
+      input.headSha ? `**Commit:** \`${shortSha(input.headSha)}\`${input.run ? ` \xB7 **Review run:** ${input.run}` : ""}` : "PR\xD8TOCOL is analyzing this pull request."
+    );
+    lines.push("", "The detailed review and inline findings will appear on this pull request when analysis finishes.", "");
+    lines.push(PR_SUMMARY_MARKER);
+    return lines.join("\n");
+  }
+  const title = input.status === "clean" ? "No actionable findings detected" : input.status === "warning" ? "Warnings only" : input.changesRequired ? "Changes required" : "Changes recommended";
+  lines.push(`## ${emoji} PR\xD8TOCOL Review \u2014 ${title}`, "");
+  const meta = [];
+  if (input.headSha) meta.push(`**Reviewed commit:** \`${shortSha(input.headSha)}\``);
+  if (input.run) meta.push(`**Review run:** ${input.run}`);
+  if (input.reviewEvent) meta.push(`**Review event:** \`${input.reviewEvent}\``);
+  if (input.checkConclusion) meta.push(`**Check:** \`${input.checkConclusion}\``);
+  if (meta.length > 0) lines.push(meta.join(" \xB7 "), "");
+  const reviewLink = input.reviewUrl && /^https?:\/\//i.test(input.reviewUrl) ? `[detailed review and inline findings](${input.reviewUrl})` : "PR\xD8TOCOL review on this pull request";
+  if (input.status === "clean") {
+    lines.push(
+      "No actionable issues were identified in this review. This review does not guarantee that the code is bug-free.",
+      ""
+    );
+  } else if (input.status === "changes_required") {
+    lines.push(
+      `Changes are ${input.changesRequired ? "required" : "recommended"} before merge. Findings are classified by severity below. See the ${reviewLink} for details.`,
+      ""
+    );
+  } else {
+    lines.push(
+      "Only lower-severity concerns or non-blocking recommendations were identified. No critical or high-severity blocking defects were detected by the review. See the " + reviewLink + " for details.",
+      ""
+    );
+  }
+  if (input.counts) {
+    lines.push("| Severity | Open |", "| --- | ---: |");
+    for (const severity of SEVERITIES) {
+      lines.push(`| ${severityLabel(severity)} | ${input.counts[severity]} |`);
+    }
+    lines.push("");
+  }
+  if (input.openCount !== void 0) {
+    lines.push(`**Open findings:** ${input.openCount}`, "");
+  }
+  lines.push("PR\xD8TOCOL analysis is advisory. Native GitHub review decisions remain separate from reactions.", "");
+  lines.push(PR_SUMMARY_MARKER);
+  return lines.join("\n");
+}
+function formatIssueClassificationComment(input) {
+  const labelList = input.labels.map((label) => `\`${label}\``).join(", ");
+  const plural = input.labels.length === 1 ? "label" : "labels";
+  const reason = input.summary ? ` based on the issue report: ${sanitizeModelText(input.summary, 400)}` : " based on the reported problem.";
+  const lines = [
+    `PR\xD8TOCOL classified this issue with the ${plural} ${labelList}${reason.endsWith(".") ? reason : `${reason}.`}`,
+    "",
+    "<sub>Automatic classification of this newly opened issue only. This comment does not diagnose or resolve the issue.</sub>",
+    "",
+    encodeIssueMarker(input.marker)
+  ];
+  return lines.join("\n");
+}
+
+// src/reactions.ts
+var GITHUB_REACTION_CONTENTS = [
+  "+1",
+  "-1",
+  "laugh",
+  "confused",
+  "heart",
+  "hooray",
+  "rocket",
+  "eyes"
+];
+var GITHUB_REACTION_EMOJI = {
+  "+1": "\u{1F44D}",
+  "-1": "\u{1F44E}",
+  laugh: "\u{1F604}",
+  confused: "\u{1F615}",
+  heart: "\u2764\uFE0F",
+  hooray: "\u{1F389}",
+  rocket: "\u{1F680}",
+  eyes: "\u{1F440}"
+};
+var SEMANTIC_REACTION_ALIASES = {
+  white_check_mark: { emoji: "\u2705", github: "rocket" },
+  x: { emoji: "\u274C", github: "confused" },
+  warning: { emoji: "\u26A0\uFE0F", github: "confused" },
+  mag: { emoji: "\u{1F50D}", github: "eyes" }
+};
+var REACTION_SETTINGS = [
+  ...GITHUB_REACTION_CONTENTS,
+  ...Object.keys(SEMANTIC_REACTION_ALIASES)
+];
+function isGitHubReactionContent(value) {
+  return GITHUB_REACTION_CONTENTS.includes(value);
+}
+function reactionSettingEmoji(setting) {
+  if (isGitHubReactionContent(setting)) return GITHUB_REACTION_EMOJI[setting];
+  return SEMANTIC_REACTION_ALIASES[setting].emoji;
+}
+function resolveGitHubReactionContent(setting) {
+  if (isGitHubReactionContent(setting)) return setting;
+  return SEMANTIC_REACTION_ALIASES[setting].github;
+}
+function normalizeIdentities(identities) {
+  const result = /* @__PURE__ */ new Set();
+  for (const identity of identities) {
+    const normalized = identity?.trim().toLowerCase();
+    if (normalized) result.add(normalized);
+  }
+  return result;
+}
+function isOwnReaction(reaction, identities) {
+  const login = reaction.user?.login?.trim().toLowerCase();
+  return Boolean(login && identities.has(login));
+}
+async function syncReactions(input) {
+  const result = { removed: [], kept: false, errors: [] };
+  const desired = input.desiredSetting ? resolveGitHubReactionContent(input.desiredSetting) : void 0;
+  if (desired) result.desired = desired;
+  const identities = normalizeIdentities(input.identities);
+  let reactions = [];
+  let listed = false;
+  try {
+    reactions = await input.adapter.list();
+    listed = true;
+  } catch (error) {
+    result.errors.push(errorMessage(error));
+    input.logger.warn(`Could not list reactions for ${input.label}: ${errorMessage(error)}`);
+  }
+  let hasDesired = false;
+  if (listed) {
+    for (const reaction of reactions) {
+      if (!isOwnReaction(reaction, identities)) continue;
+      if (desired && reaction.content === desired) {
+        hasDesired = true;
+        continue;
+      }
+      if (!input.removePrevious) continue;
+      try {
+        await input.adapter.remove(reaction.id);
+        if (isGitHubReactionContent(reaction.content)) result.removed.push(reaction.content);
+      } catch (error) {
+        result.errors.push(errorMessage(error));
+        input.logger.warn(`Could not remove a PR\xD8TOCOL reaction from ${input.label}: ${errorMessage(error)}`);
+      }
+    }
+  }
+  if (desired) {
+    if (hasDesired) {
+      result.applied = desired;
+      result.kept = true;
+    } else {
+      try {
+        const created = await input.adapter.create(desired);
+        const createdContent = created?.content ?? desired;
+        result.applied = isGitHubReactionContent(createdContent) ? createdContent : desired;
+        if (created?.user?.login) result.appliedUserLogin = created.user.login;
+      } catch (error) {
+        result.errors.push(errorMessage(error));
+        input.logger.warn(`Could not apply reaction ${desired} to ${input.label}: ${errorMessage(error)}`);
+      }
+    }
+  }
+  return result;
+}
+async function syncCommentReactions(input) {
+  return syncReactions({
+    adapter: {
+      list: () => input.client.listIssueCommentReactions(input.owner, input.repo, input.commentId),
+      create: (content) => input.client.createIssueCommentReaction(input.owner, input.repo, input.commentId, content),
+      remove: (reactionId) => input.client.deleteIssueCommentReaction(input.owner, input.repo, input.commentId, reactionId)
+    },
+    desiredSetting: input.desiredSetting,
+    removePrevious: input.removePrevious,
+    identities: input.identities,
+    logger: input.logger,
+    label: `PR\xD8TOCOL summary comment #${input.commentId}`
+  });
+}
+async function syncIssueReactions(input) {
+  return syncReactions({
+    adapter: {
+      list: () => input.client.listIssueReactions(input.owner, input.repo, input.issueNumber),
+      create: (content) => input.client.createIssueReaction(input.owner, input.repo, input.issueNumber, content),
+      remove: (reactionId) => input.client.deleteIssueReaction(input.owner, input.repo, input.issueNumber, reactionId)
+    },
+    desiredSetting: input.desiredSetting,
+    removePrevious: input.removePrevious,
+    identities: input.identities,
+    logger: input.logger,
+    label: `issue #${input.issueNumber}`
+  });
+}
+async function preparePrSummaryComment(input) {
+  const comments = await input.client.listIssueComments(input.owner, input.repo, input.prNumber);
+  const existing = comments.find(
+    (comment) => typeof comment.body === "string" && comment.body.includes(PR_SUMMARY_MARKER) && isTrustedGitHubAuthor(comment.user, input.trustedLogin)
+  );
+  const body = formatPrSummaryComment({
+    status: "in_progress",
+    emoji: input.displayEmoji,
+    headSha: input.headSha,
+    ...input.run ? { run: input.run } : {}
+  });
+  if (existing) {
+    const commentId2 = typeof existing.id === "number" ? existing.id : Number(existing.id);
+    if (!Number.isInteger(commentId2) || commentId2 <= 0) {
+      throw new Error("Existing PR\xD8TOCOL summary comment has no valid id.");
+    }
+    await input.client.updateIssueComment(input.owner, input.repo, commentId2, body);
+    const authorLogin2 = isRecord(existing.user) && typeof existing.user.login === "string" ? existing.user.login : void 0;
+    return {
+      commentId: commentId2,
+      ...typeof existing.html_url === "string" && existing.html_url ? { htmlUrl: existing.html_url } : {},
+      ...authorLogin2 ? { authorLogin: authorLogin2 } : {}
+    };
+  }
+  const created = await input.client.createIssueComment(input.owner, input.repo, input.prNumber, body);
+  const commentId = typeof created.id === "number" ? created.id : Number(created.id);
+  if (!Number.isInteger(commentId) || commentId <= 0) {
+    throw new Error("New PR\xD8TOCOL summary comment has no valid id.");
+  }
+  const authorLogin = isRecord(created.user) && typeof created.user.login === "string" ? created.user.login : void 0;
+  return {
+    commentId,
+    ...typeof created.html_url === "string" && created.html_url ? { htmlUrl: created.html_url } : {},
+    ...authorLogin ? { authorLogin } : {}
+  };
+}
+
 // src/config.ts
 var ConfigError = class extends Error {
   constructor(message) {
@@ -7603,6 +8168,28 @@ function defaultConfig() {
         compatibility: { description: "Compatibility issue", broad: true },
         configuration: { description: "Settings or configuration issue", broad: true },
         documentation: { description: "Documentation issue", broad: true }
+      }
+    },
+    reactions: {
+      enabled: true,
+      pull_requests: {
+        enabled: true,
+        in_progress: "eyes",
+        approved: "white_check_mark",
+        denied: "x",
+        warning: "warning",
+        remove_previous: true
+      },
+      issues: {
+        enabled: true,
+        in_progress: "eyes",
+        classified: "white_check_mark",
+        uncertain: "warning"
+      },
+      review_decisions: {
+        mode: "comment_only",
+        approve_when_clean: false,
+        request_changes_on_high_severity: false
       }
     },
     repository_intelligence: {
@@ -7719,6 +8306,7 @@ function validateConfig(raw) {
       "general",
       "pull_requests",
       "issues",
+      "reactions",
       "repository_intelligence",
       "security"
     ],
@@ -8072,6 +8660,96 @@ function validateConfig(raw) {
   if (issues.labels !== void 0) {
     config.issues.labels = mapLabelConfig(issues.labels, "issues.labels");
   }
+  const reactions = section(root.reactions, "reactions");
+  rejectUnknown(reactions, ["enabled", "pull_requests", "issues", "review_decisions"], "reactions");
+  config.reactions.enabled = booleanAt(reactions.enabled, "reactions.enabled", true);
+  const reactionPr = section(reactions.pull_requests, "reactions.pull_requests");
+  rejectUnknown(
+    reactionPr,
+    ["enabled", "in_progress", "approved", "denied", "warning", "remove_previous"],
+    "reactions.pull_requests"
+  );
+  config.reactions.pull_requests.enabled = booleanAt(
+    reactionPr.enabled,
+    "reactions.pull_requests.enabled",
+    true
+  );
+  config.reactions.pull_requests.in_progress = enumAt(
+    reactionPr.in_progress,
+    "reactions.pull_requests.in_progress",
+    "eyes",
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.approved = enumAt(
+    reactionPr.approved,
+    "reactions.pull_requests.approved",
+    "white_check_mark",
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.denied = enumAt(
+    reactionPr.denied,
+    "reactions.pull_requests.denied",
+    "x",
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.warning = enumAt(
+    reactionPr.warning,
+    "reactions.pull_requests.warning",
+    "warning",
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.remove_previous = booleanAt(
+    reactionPr.remove_previous,
+    "reactions.pull_requests.remove_previous",
+    true
+  );
+  const reactionIssues = section(reactions.issues, "reactions.issues");
+  rejectUnknown(
+    reactionIssues,
+    ["enabled", "in_progress", "classified", "uncertain"],
+    "reactions.issues"
+  );
+  config.reactions.issues.enabled = booleanAt(reactionIssues.enabled, "reactions.issues.enabled", true);
+  config.reactions.issues.in_progress = enumAt(
+    reactionIssues.in_progress,
+    "reactions.issues.in_progress",
+    "eyes",
+    REACTION_SETTINGS
+  );
+  config.reactions.issues.classified = enumAt(
+    reactionIssues.classified,
+    "reactions.issues.classified",
+    "white_check_mark",
+    REACTION_SETTINGS
+  );
+  config.reactions.issues.uncertain = enumAt(
+    reactionIssues.uncertain,
+    "reactions.issues.uncertain",
+    "warning",
+    REACTION_SETTINGS
+  );
+  const decisions = section(reactions.review_decisions, "reactions.review_decisions");
+  rejectUnknown(
+    decisions,
+    ["mode", "approve_when_clean", "request_changes_on_high_severity"],
+    "reactions.review_decisions"
+  );
+  config.reactions.review_decisions.mode = enumAt(
+    decisions.mode,
+    "reactions.review_decisions.mode",
+    "comment_only",
+    ["comment_only", "approve_when_clean", "request_changes"]
+  );
+  config.reactions.review_decisions.approve_when_clean = booleanAt(
+    decisions.approve_when_clean,
+    "reactions.review_decisions.approve_when_clean",
+    false
+  );
+  config.reactions.review_decisions.request_changes_on_high_severity = booleanAt(
+    decisions.request_changes_on_high_severity,
+    "reactions.review_decisions.request_changes_on_high_severity",
+    false
+  );
   const intelligence = section(root.repository_intelligence, "repository_intelligence");
   rejectUnknown(
     intelligence,
@@ -8409,6 +9087,47 @@ var GitHubClient = class {
     return this.request("POST", `/repos/${owner}/${repo}/issues/${number}/comments`, {
       body: { body }
     });
+  }
+  async updateIssueComment(owner, repo, commentId, body) {
+    return this.request(
+      "PATCH",
+      `/repos/${owner}/${repo}/issues/comments/${commentId}`,
+      { body: { body }, retry: true }
+    );
+  }
+  async listIssueCommentReactions(owner, repo, commentId) {
+    return this.paginate(`/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`);
+  }
+  async createIssueCommentReaction(owner, repo, commentId, content) {
+    return this.request(
+      "POST",
+      `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`,
+      { body: { content }, retry: true }
+    );
+  }
+  async deleteIssueCommentReaction(owner, repo, commentId, reactionId) {
+    await this.request(
+      "DELETE",
+      `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions/${reactionId}`,
+      { allow404: true, retry: true }
+    );
+  }
+  async listIssueReactions(owner, repo, issueNumber) {
+    return this.paginate(`/repos/${owner}/${repo}/issues/${issueNumber}/reactions`);
+  }
+  async createIssueReaction(owner, repo, issueNumber, content) {
+    return this.request(
+      "POST",
+      `/repos/${owner}/${repo}/issues/${issueNumber}/reactions`,
+      { body: { content }, retry: true }
+    );
+  }
+  async deleteIssueReaction(owner, repo, issueNumber, reactionId) {
+    await this.request(
+      "DELETE",
+      `/repos/${owner}/${repo}/issues/${issueNumber}/reactions/${reactionId}`,
+      { allow404: true, retry: true }
+    );
   }
   async getIssue(owner, repo, number) {
     return this.request("GET", `/repos/${owner}/${repo}/issues/${number}`);
@@ -9787,7 +10506,7 @@ Return only a corrected JSON object that matches the schema. Do not add prose or
     }
   };
 }
-function describeAIStatus(status) {
+function describeAIStatus2(status) {
   if (!status.enabled) return "AI disabled";
   if (status.used) return "AI available";
   return status.providers.some((provider) => provider.outcome === "rate_limited") ? "AI unavailable (provider rate limit)" : "AI unavailable";
@@ -10767,343 +11486,6 @@ async function scanDependencies(input) {
   };
 }
 
-// src/reporting.ts
-var import_node_zlib = require("node:zlib");
-var STATE_MARKER = /<!--\s*protocol:state:(v[12]):([A-Za-z0-9_-]+)\s*-->/g;
-var ISSUE_MARKER = /<!--\s*protocol:issue:v1:([A-Za-z0-9_-]+)\s*-->/g;
-var INTELLIGENCE_MARKER = "<!-- protocol:intelligence:v1 -->";
-function encodeStateMarker(state) {
-  let working = compactState(state);
-  let payload = (0, import_node_zlib.deflateRawSync)(Buffer.from(JSON.stringify(working), "utf8")).toString("base64url");
-  while (payload.length > 28e3 && working.findings.length > 1) {
-    const resolvedIndex = working.findings.findIndex((item) => item.status === "resolved");
-    if (resolvedIndex >= 0) {
-      working = { ...working, findings: working.findings.filter((_, index) => index !== resolvedIndex) };
-    } else {
-      working = {
-        ...working,
-        findings: working.findings.map((item) => ({
-          ...item,
-          description: truncate(item.description, 160),
-          recommendation: truncate(item.recommendation, 160)
-        }))
-      };
-      const secondPass = (0, import_node_zlib.deflateRawSync)(Buffer.from(JSON.stringify(working), "utf8")).toString("base64url");
-      if (secondPass.length <= 28e3) {
-        payload = secondPass;
-        break;
-      }
-      working = { ...working, findings: working.findings.slice(0, Math.max(1, working.findings.length - 10)) };
-    }
-    payload = (0, import_node_zlib.deflateRawSync)(Buffer.from(JSON.stringify(working), "utf8")).toString("base64url");
-  }
-  return `<!-- protocol:state:v2:${payload} -->`;
-}
-function compactState(state) {
-  return {
-    ...state,
-    findings: state.findings.slice(0, 100).map((item) => ({
-      ...item,
-      description: truncate(item.description, 500),
-      recommendation: truncate(item.recommendation, 500)
-    }))
-  };
-}
-function parseStateFinding(value) {
-  if (!isRecord(value)) return null;
-  if (typeof value.fingerprint !== "string" || value.source !== "deterministic" && value.source !== "ai" || typeof value.category !== "string" || !CATEGORIES.includes(value.category) || typeof value.severity !== "string" || !SEVERITIES.includes(value.severity) || typeof value.path !== "string" || typeof value.line !== "number" || typeof value.description !== "string" || typeof value.recommendation !== "string" || typeof value.confidence !== "number" || typeof value.firstSeenSha !== "string" || typeof value.lastSeenSha !== "string" || value.status !== "open" && value.status !== "resolved" && value.status !== "false_positive") {
-    return null;
-  }
-  return {
-    fingerprint: value.fingerprint,
-    source: value.source,
-    category: value.category,
-    severity: value.severity,
-    path: value.path,
-    line: value.line,
-    ...typeof value.endLine === "number" ? { endLine: value.endLine } : {},
-    description: value.description,
-    recommendation: value.recommendation,
-    confidence: value.confidence,
-    ...typeof value.ruleId === "string" ? { ruleId: value.ruleId } : {},
-    firstSeenSha: value.firstSeenSha,
-    lastSeenSha: value.lastSeenSha,
-    status: value.status,
-    ...value.regression === true ? { regression: true } : {}
-  };
-}
-function parseStateMarker(body) {
-  const matches = [...body.matchAll(STATE_MARKER)];
-  const last = matches[matches.length - 1];
-  if (!last?.[1] || !last[2]) return null;
-  try {
-    const raw = last[1] === "v2" ? (0, import_node_zlib.inflateRawSync)(Buffer.from(last[2], "base64url"), { maxOutputLength: 25e4 }).toString("utf8") : base64UrlDecode(last[2]);
-    const parsed = JSON.parse(raw);
-    if (!isRecord(parsed) || parsed.version !== 1) return null;
-    if (typeof parsed.headSha !== "string" || typeof parsed.reviewedAt !== "string") return null;
-    if (!Array.isArray(parsed.findings)) return null;
-    const findings = parsed.findings.map(parseStateFinding).filter((item) => item !== null);
-    return {
-      version: 1,
-      headSha: parsed.headSha,
-      reviewedAt: parsed.reviewedAt,
-      run: typeof parsed.run === "number" && Number.isInteger(parsed.run) ? parsed.run : 1,
-      findings
-    };
-  } catch {
-    return null;
-  }
-}
-function findLatestReviewState(reviews, trustedLogin) {
-  for (let index = reviews.length - 1; index >= 0; index -= 1) {
-    const review = reviews[index];
-    if (!review || typeof review.body !== "string") continue;
-    const user = isRecord(review.user) ? review.user : {};
-    const login = typeof user.login === "string" ? user.login : "";
-    const type = typeof user.type === "string" ? user.type : "";
-    const trusted = trustedLogin ? login === trustedLogin || trustedLogin === "github-actions[bot]" && type === "Bot" && login.endsWith("[bot]") : type === "Bot" && login.endsWith("[bot]");
-    if (!trusted) continue;
-    const state = parseStateMarker(review.body);
-    if (state) return state;
-  }
-  return null;
-}
-function encodeIssueMarker(marker) {
-  const payload = base64UrlEncode(JSON.stringify(marker));
-  return `<!-- protocol:issue:v1:${payload} -->`;
-}
-function parseIssueMarker(body) {
-  const matches = [...body.matchAll(ISSUE_MARKER)];
-  const last = matches[matches.length - 1];
-  if (!last?.[1]) return null;
-  try {
-    const parsed = JSON.parse(base64UrlDecode(last[1]));
-    if (!isRecord(parsed) || parsed.version !== 1) return null;
-    if (typeof parsed.issue !== "number" || !Array.isArray(parsed.labels)) return null;
-    return {
-      version: 1,
-      issue: parsed.issue,
-      labels: parsed.labels.filter((label) => typeof label === "string"),
-      ...typeof parsed.component === "string" ? { component: parsed.component } : {},
-      ...typeof parsed.summary === "string" ? { summary: parsed.summary } : {},
-      classifiedAt: typeof parsed.classifiedAt === "string" ? parsed.classifiedAt : "",
-      sha: typeof parsed.sha === "string" ? parsed.sha : ""
-    };
-  } catch {
-    return null;
-  }
-}
-function findIssueMarker(comments) {
-  for (const comment of comments) {
-    if (typeof comment.body !== "string") continue;
-    const marker = parseIssueMarker(comment.body);
-    if (marker) return marker;
-  }
-  return null;
-}
-function severityLabel(severity) {
-  return severity.charAt(0).toUpperCase() + severity.slice(1);
-}
-function sourceLabel(source) {
-  return source === "deterministic" ? "deterministic tool" : "AI suggestion (unconfirmed)";
-}
-function fencedBlock(content, language) {
-  let fence = "```";
-  while (content.includes(fence)) fence += "`";
-  return `${fence}${language}
-${content}
-${fence}`;
-}
-function formatInlineComment(classified) {
-  const { finding } = classified;
-  const lines = [];
-  const badge = finding.source === "deterministic" ? "deterministic finding" : "AI suggestion \xB7 unconfirmed";
-  lines.push(`**${severityLabel(finding.severity)} \xB7 ${finding.category} \xB7 ${badge}**`);
-  if (classified.state === "regression") {
-    lines.push("", "**Regression:** this finding was previously reported as resolved.");
-  }
-  lines.push("", finding.description, "", finding.explanation);
-  lines.push("", `**Consequences:** ${finding.consequences}`);
-  lines.push("", `**Recommendation:** ${finding.recommendation}`);
-  lines.push("", `**Confidence:** ${Math.round(finding.confidence * 100)}%${finding.ruleId ? ` \xB7 Rule: \`${sanitizeModelText(finding.ruleId, 120)}\`` : ""}`);
-  if (finding.evidence) {
-    const evidence = sanitizeModelText(finding.evidence, 400);
-    if (evidence) lines.push("", "**Observed code:**", "", fencedBlock(evidence, "text"));
-  }
-  if (finding.suggestedPatch) {
-    lines.push("", "<details><summary>Suggested patch (review before applying)</summary>", "", fencedBlock(finding.suggestedPatch, "diff"), "", "</details>");
-  }
-  lines.push(
-    "",
-    `<sub>Line and file were validated against the pull request diff before posting. Fingerprint: \`${finding.fingerprint}\`</sub>`
-  );
-  return truncate(lines.join("\n"), 12e3);
-}
-function checkEmoji(conclusion) {
-  if (!conclusion) return "pending";
-  if (["success", "neutral", "skipped"].includes(conclusion)) return conclusion;
-  if (["failure", "cancelled", "timed_out", "action_required", "startup_failure"].includes(conclusion)) return conclusion;
-  return conclusion;
-}
-function describeStatus(status) {
-  const detail = status.detail ? ` \u2014 ${status.detail}` : "";
-  return `\`${status.name}\`: ${status.status}${detail}`;
-}
-function describeAIStatus2(status) {
-  const lines = [];
-  if (!status.enabled) {
-    lines.push("- AI: disabled in configuration.");
-    return lines;
-  }
-  if (status.used) {
-    const good = [...status.providers].reverse().find((provider) => provider.outcome === "success");
-    lines.push(`- AI: available (${good?.provider ?? "provider"}${good?.model ? ` / \`${good.model}\`` : ""}).`);
-    if (status.detail) lines.push(`  - ${status.detail}`);
-  } else {
-    lines.push("- AI: unavailable for this run. Deterministic analysis still ran. AI findings require human validation and are not confirmed defects.");
-    if (status.detail) lines.push(`  - ${status.detail}`);
-  }
-  for (const provider of status.providers) {
-    const causeLabel = provider.cause === "provider" ? "provider-imposed" : provider.cause === "configuration" ? "configuration" : provider.cause === "protocol" ? "PR\xD8TOCOL validation" : "status";
-    lines.push(
-      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ""}: ${provider.outcome} (${causeLabel})${provider.detail ? ` \u2014 ${provider.detail}` : ""}`
-    );
-  }
-  return lines;
-}
-function formatReviewSummary(input) {
-  const { classified, state, headSha, config } = input;
-  const open = classified.filter((item) => item.state !== "resolved" && item.state !== "false_positive");
-  const resolved = classified.filter((item) => item.state === "resolved");
-  const knownFalsePositives = state.findings.filter((item) => item.status === "false_positive").length;
-  const counts = Object.fromEntries(SEVERITIES.map((severity) => [severity, 0]));
-  for (const item of open) counts[item.finding.severity] += 1;
-  const newCount = classified.filter((item) => item.state === "new").length;
-  const existingCount = classified.filter((item) => item.state === "existing" || item.state === "persisting").length;
-  const regressionCount = classified.filter((item) => item.state === "regression").length;
-  const aiCount = open.filter((item) => item.finding.source === "ai").length;
-  const deterministicCount = open.filter((item) => item.finding.source === "deterministic").length;
-  const lines = [];
-  lines.push("## PR\xD8TOCOL Review");
-  lines.push("");
-  lines.push(`**Reviewed commit:** \`${shortSha(headSha)}\` \xB7 **Review run:** ${state.run}`);
-  lines.push(
-    `**Outcome:** ${open.length === 0 ? "No actionable findings detected" : `${open.length} open finding(s)`} \xB7 Review event: \`${input.reviewEvent}\` \xB7 Check: \`${input.checkConclusion}\``
-  );
-  lines.push("");
-  lines.push("Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.");
-  if (config.pull_requests.review.duplicate_suppression) {
-    lines.push("Previously reported open findings are not posted as duplicate inline comments. Resolved findings are tracked across commits.");
-  }
-  lines.push("");
-  lines.push("### Findings by severity");
-  lines.push("");
-  lines.push("| Severity | Open |");
-  lines.push("| --- | ---: |");
-  for (const severity of SEVERITIES) {
-    lines.push(`| ${severityLabel(severity)} | ${counts[severity]} |`);
-  }
-  lines.push("");
-  lines.push(
-    `New: **${newCount}** \xB7 Previously reported: **${existingCount}** \xB7 Regressions: **${regressionCount}** \xB7 Deterministic open: **${deterministicCount}** \xB7 AI open: **${aiCount}** \xB7 Known false positives suppressed: **${knownFalsePositives}**`
-  );
-  lines.push("");
-  if (input.aiSummary) {
-    lines.push("### AI review summary");
-    lines.push("");
-    lines.push(sanitizeModelText(input.aiSummary, 2e3));
-    lines.push("");
-  }
-  if (open.length > 0) {
-    lines.push("### Open findings");
-    lines.push("");
-    const ordered = [...open].sort((a, b) => {
-      const bySeverity = severityRank(a.finding.severity) - severityRank(b.finding.severity);
-      if (bySeverity !== 0) return bySeverity;
-      return a.finding.path.localeCompare(b.finding.path) || a.finding.line - b.finding.line;
-    });
-    const listed = ordered.slice(0, 40);
-    for (const item of listed) {
-      const { finding } = item;
-      const tag = sanitizeModelText(
-        `${severityLabel(finding.severity)} \xB7 ${finding.category} \xB7 ${sourceLabel(finding.source)}${item.state === "regression" ? " \xB7 regression" : ""}${finding.inline ? "" : " \xB7 summary only"}`,
-        140
-      );
-      lines.push(`- **${tag}** \u2014 \`${sanitizeModelText(finding.path, 200)}:${finding.line}\`: ${sanitizeModelText(finding.description, 300)}`);
-    }
-    if (ordered.length > listed.length) {
-      lines.push(`- \u2026and ${ordered.length - listed.length} more finding(s) in the repository review history.`);
-    }
-    lines.push("");
-  }
-  if (resolved.length > 0) {
-    lines.push("### Resolved since the previous review");
-    lines.push("");
-    for (const item of resolved.slice(0, 20)) {
-      const finding = item.finding;
-      lines.push(`- \`${sanitizeModelText(finding.path, 200)}:${finding.line}\` \u2014 ${sanitizeModelText(finding.description, 240)}`);
-    }
-    if (resolved.length > 20) lines.push(`- \u2026and ${resolved.length - 20} more resolved finding(s).`);
-    lines.push("");
-  }
-  lines.push("### Tests and existing checks");
-  lines.push("");
-  if (input.checks.length === 0) {
-    lines.push("- No existing check runs were visible on this commit when the review ran.");
-  } else {
-    for (const check of input.checks.slice(0, 25)) {
-      lines.push(`- ${sanitizeModelText(check.name, 120)}: ${check.status}/${checkEmoji(check.conclusion)}`);
-    }
-    if (input.checks.length > 25) lines.push(`- \u2026and ${input.checks.length - 25} more check(s).`);
-  }
-  lines.push("PR\xD8TOCOL does not run untrusted pull request code. It reports the existing CI check runs it can see for the reviewed commit.");
-  lines.push("");
-  lines.push("### Analysis status");
-  lines.push("");
-  for (const tool of input.toolStatuses) lines.push(`- ${describeStatus(tool)}`);
-  lines.push(...describeAIStatus2(input.aiStatus));
-  if (input.skippedSensitive.length > 0) {
-    lines.push(`- Sensitive file content was omitted from the AI prompt: ${input.skippedSensitive.slice(0, 10).map((path4) => `\`${sanitizeModelText(path4, 120)}\``).join(", ")}${input.skippedSensitive.length > 10 ? ", \u2026" : ""}`);
-  }
-  lines.push("");
-  lines.push("### Areas needing human attention");
-  lines.push("");
-  const attention = [];
-  const critical = open.filter((item) => item.finding.severity === "critical").length;
-  const high = open.filter((item) => item.finding.severity === "high").length;
-  if (critical > 0) attention.push(`${critical} critical finding(s) require attention before merge.`);
-  if (high > 0) attention.push(`${high} high-severity finding(s) require attention before merge.`);
-  if (aiCount > 0) attention.push(`${aiCount} AI suggestion(s) need validation against the code and tests.`);
-  const failedChecks = input.checks.filter((check) => ["failure", "timed_out", "action_required", "startup_failure"].includes(check.conclusion ?? ""));
-  if (failedChecks.length > 0) attention.push(`${failedChecks.length} existing check(s) did not pass: ${failedChecks.slice(0, 5).map((check) => check.name).join(", ")}.`);
-  if (!input.aiStatus.used && input.aiStatus.enabled) attention.push("AI analysis was unavailable; deterministic results are complete for the tools that ran, but AI review is missing.");
-  const failedTools = input.toolStatuses.filter((tool) => tool.status === "failed");
-  if (failedTools.length > 0) attention.push(`Analysis tool failure(s): ${failedTools.map((tool) => tool.name).join(", ")}.`);
-  if (attention.length === 0) attention.push("No extra human attention flags beyond the findings above.");
-  for (const item of attention) lines.push(`- ${item}`);
-  lines.push("");
-  lines.push("---");
-  lines.push(`<sub>PR\xD8TOCOL analysis is advisory. No pull request was merged and no suggested patch was committed automatically.</sub>`);
-  lines.push("");
-  const marker = encodeStateMarker(state);
-  const body = truncate(lines.join("\n"), Math.max(1e3, 63e3 - marker.length));
-  return `${body}
-${marker}`;
-}
-function formatIssueClassificationComment(input) {
-  const labelList = input.labels.map((label) => `\`${label}\``).join(", ");
-  const plural = input.labels.length === 1 ? "label" : "labels";
-  const reason = input.summary ? ` based on the issue report: ${sanitizeModelText(input.summary, 400)}` : " based on the reported problem.";
-  const lines = [
-    `PR\xD8TOCOL classified this issue with the ${plural} ${labelList}${reason.endsWith(".") ? reason : `${reason}.`}`,
-    "",
-    "<sub>Automatic classification of this newly opened issue only. This comment does not diagnose or resolve the issue.</sub>",
-    "",
-    encodeIssueMarker(input.marker)
-  ];
-  return lines.join("\n");
-}
-
 // src/review.ts
 function emptyAIStatus(config, detail) {
   return {
@@ -11116,6 +11498,21 @@ function emptyAIStatus(config, detail) {
 function filterRawForPolicy(raw, config) {
   const categories = new Set(config.pull_requests.review.categories);
   return raw.filter((finding) => categories.has(finding.category)).filter((finding) => meetsSeverity(finding.severity, config.pull_requests.review.minimum_severity));
+}
+function isOwnPullRequest(pull, trustedLogin) {
+  const author = pull.user?.login?.trim().toLowerCase();
+  if (!author) return true;
+  if (author === "github-actions[bot]" || author === "protocol[bot]") return true;
+  if (trustedLogin && author === trustedLogin.trim().toLowerCase()) return true;
+  return false;
+}
+function hasExistingReviewDecision(reviews, trustedLogin, headSha) {
+  return reviews.some((review) => {
+    if (String(review.commit_id ?? "") !== headSha) return false;
+    const state = String(review.state ?? "").toUpperCase();
+    if (state !== "APPROVED" && state !== "CHANGES_REQUESTED") return false;
+    return isTrustedGitHubAuthor(review.user, trustedLogin);
+  });
 }
 async function runReview(options) {
   const { client, config, owner, repo, prNumber, logger } = options;
@@ -11145,6 +11542,50 @@ async function runReview(options) {
       toolStatuses: [],
       state: previousState
     };
+  }
+  const reactionsEnabled = config.reactions.enabled && config.reactions.pull_requests.enabled;
+  const reactionResult = { enabled: reactionsEnabled };
+  const reactionIdentities = [];
+  if (trustedLogin) reactionIdentities.push(trustedLogin);
+  let summaryCommentId;
+  if (reactionsEnabled) {
+    try {
+      const summary = await preparePrSummaryComment({
+        client,
+        owner,
+        repo,
+        prNumber,
+        trustedLogin,
+        headSha,
+        displayEmoji: reactionSettingEmoji(config.reactions.pull_requests.in_progress),
+        run: (previousState?.run ?? 0) + 1
+      });
+      summaryCommentId = summary.commentId;
+      reactionResult.summaryCommentId = summary.commentId;
+      if (summary.htmlUrl) reactionResult.summaryCommentUrl = summary.htmlUrl;
+      if (summary.authorLogin) reactionIdentities.push(summary.authorLogin);
+      try {
+        const sync = await syncCommentReactions({
+          client,
+          owner,
+          repo,
+          commentId: summary.commentId,
+          desiredSetting: config.reactions.pull_requests.in_progress,
+          removePrevious: config.reactions.pull_requests.remove_previous,
+          identities: reactionIdentities,
+          logger
+        });
+        reactionResult.inProgressReaction = sync.applied;
+        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+        if (sync.errors.length > 0) reactionResult.error = sync.errors.join("; ");
+      } catch (error) {
+        reactionResult.error = errorMessage(error);
+        logger.warn(`Could not apply in-progress reaction: ${errorMessage(error)}. The review will continue.`);
+      }
+    } catch (error) {
+      reactionResult.error = errorMessage(error);
+      logger.warn(`Could not create or update the PR\xD8TOCOL PR summary comment: ${errorMessage(error)}. The review will continue without reactions.`);
+    }
   }
   const files = await client.listPullFiles(owner, repo, prNumber);
   logger.info(`Reviewing ${owner}/${repo}#${prNumber} at ${shortSha(headSha)} (${files.length} changed file(s)).`);
@@ -11320,12 +11761,31 @@ async function runReview(options) {
   const checkThreshold = config.pull_requests.review.fail_check_on;
   const checkFails = currentForPolicy.some((item) => meetsSeverity(item.finding.severity, checkThreshold));
   const checkConclusion = checkFails ? "failure" : "success";
+  const reviewDecisions = config.reactions.review_decisions;
+  const legacyPolicy = config.pull_requests.review.policy;
+  const allowApprove = legacyPolicy === "approve_when_clean" || reviewDecisions.mode === "approve_when_clean" || reviewDecisions.approve_when_clean;
+  const requestThreshold = legacyPolicy === "request_changes" ? config.pull_requests.review.request_changes_on : reviewDecisions.mode === "request_changes" ? config.pull_requests.review.request_changes_on : reviewDecisions.request_changes_on_high_severity ? "high" : null;
+  const ownPullRequest = isOwnPullRequest(pull, trustedLogin);
   let reviewEvent = "COMMENT";
-  if (config.pull_requests.review.policy === "approve_when_clean" && stillOpen.length === 0) {
-    reviewEvent = "APPROVE";
-  } else if (config.pull_requests.review.policy === "request_changes" && currentForPolicy.some((item) => meetsSeverity(item.finding.severity, config.pull_requests.review.request_changes_on))) {
+  if (stillOpen.length === 0) {
+    if (allowApprove && !ownPullRequest) {
+      reviewEvent = "APPROVE";
+    } else if (allowApprove && ownPullRequest) {
+      logger.info("Skipping APPROVE review: PR\xD8TOCOL does not approve its own pull requests.");
+    }
+  } else if (requestThreshold !== null && currentForPolicy.some((item) => meetsSeverity(item.finding.severity, requestThreshold))) {
     reviewEvent = "REQUEST_CHANGES";
   }
+  if (reviewEvent !== "COMMENT" && hasExistingReviewDecision(reviews, trustedLogin, headSha)) {
+    logger.info(`Skipping duplicate ${reviewEvent} review for ${shortSha(headSha)}; posting a COMMENT review instead.`);
+    reviewEvent = "COMMENT";
+  }
+  const openSeverityCounts = severityCounts(stillOpen.map((item) => item.finding));
+  const hasBlockingFindings = stillOpen.some(
+    (item) => item.finding.severity === "critical" || item.finding.severity === "high"
+  );
+  const reactionOutcome = stillOpen.length === 0 ? "clean" : hasBlockingFindings ? "changes_required" : "warning";
+  const finalReactionSetting = reactionOutcome === "clean" ? config.reactions.pull_requests.approved : reactionOutcome === "changes_required" ? config.reactions.pull_requests.denied : config.reactions.pull_requests.warning;
   const inlineComments = [];
   const inlineLimit = config.pull_requests.review.max_inline_comments;
   for (const item of classified) {
@@ -11415,6 +11875,58 @@ async function runReview(options) {
   } catch (error) {
     logger.warn(`Could not create PR\xD8TOCOL check run: ${errorMessage(error)}. The review was still posted.`);
   }
+  if (reactionsEnabled) {
+    reactionResult.outcome = reactionOutcome;
+    reactionResult.statusEmoji = reactionSettingEmoji(finalReactionSetting);
+    if (summaryCommentId !== void 0) {
+      const reviewUrl = createdReview?.html_url && /^https?:\/\//i.test(createdReview.html_url) ? createdReview.html_url : void 0;
+      try {
+        await client.updateIssueComment(
+          owner,
+          repo,
+          summaryCommentId,
+          formatPrSummaryComment({
+            status: reactionOutcome,
+            emoji: reactionSettingEmoji(finalReactionSetting),
+            headSha,
+            run: state.run,
+            reviewEvent,
+            checkConclusion,
+            changesRequired: checkConclusion === "failure" || reviewEvent === "REQUEST_CHANGES",
+            counts: openSeverityCounts,
+            openCount,
+            ...reviewUrl ? { reviewUrl } : {}
+          })
+        );
+        reactionResult.summaryCommentUpdated = true;
+      } catch (error) {
+        logger.warn(`Could not update the PR\xD8TOCOL PR summary comment: ${errorMessage(error)}.`);
+        reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${errorMessage(error)}` : errorMessage(error);
+      }
+      try {
+        const sync = await syncCommentReactions({
+          client,
+          owner,
+          repo,
+          commentId: summaryCommentId,
+          desiredSetting: finalReactionSetting,
+          removePrevious: config.reactions.pull_requests.remove_previous,
+          identities: reactionIdentities,
+          logger
+        });
+        reactionResult.finalReaction = sync.applied;
+        if (sync.removed.length > 0) reactionResult.removed = sync.removed;
+        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+        if (sync.errors.length > 0) {
+          const combined = sync.errors.join("; ");
+          reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${combined}` : combined;
+        }
+      } catch (error) {
+        logger.warn(`Could not apply the final PR\xD8TOCOL reaction: ${errorMessage(error)}. The review was still posted.`);
+        reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${errorMessage(error)}` : errorMessage(error);
+      }
+    }
+  }
   const newFindings = classified.filter((item) => item.state === "new" || item.state === "regression").length;
   const resolvedFindings = classified.filter((item) => item.state === "resolved").length;
   logger.info(
@@ -11434,7 +11946,8 @@ async function runReview(options) {
     state,
     reviewBody,
     ...createdReview?.html_url ? { reviewUrl: createdReview.html_url } : {},
-    toolStatuses
+    toolStatuses,
+    ...reactionsEnabled ? { reactions: reactionResult } : {}
   };
 }
 function isSensitivePathForTemp(filePath) {
@@ -11697,6 +12210,59 @@ async function runIssueIntelligence(options) {
   if (findIssueMarker(comments)) {
     return { ...baseResult, reason: `Issue #${issueNumber} already has a PR\xD8TOCOL classification.` };
   }
+  const reactionsEnabled = config.reactions.enabled && config.reactions.issues.enabled;
+  const reactionResult = { enabled: reactionsEnabled };
+  const reactionIdentities = [];
+  if (reactionsEnabled) {
+    const trustedLogin = await client.getAuthenticatedLogin();
+    reactionIdentities.push(trustedLogin, "github-actions[bot]");
+    try {
+      const sync = await syncIssueReactions({
+        client,
+        owner,
+        repo,
+        issueNumber,
+        desiredSetting: config.reactions.issues.in_progress,
+        removePrevious: true,
+        identities: reactionIdentities,
+        logger
+      });
+      reactionResult.inProgressReaction = sync.applied;
+      if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+      if (sync.errors.length > 0) reactionResult.error = sync.errors.join("; ");
+    } catch (error) {
+      reactionResult.error = errorMessage(error);
+      logger.warn(`Could not apply in-progress reaction to issue #${issueNumber}: ${errorMessage(error)}. Classification will continue.`);
+    }
+  }
+  const applyFinalIssueReaction = async (outcome) => {
+    if (!reactionsEnabled) return;
+    const setting = outcome === "classified" ? config.reactions.issues.classified : config.reactions.issues.uncertain;
+    reactionResult.outcome = outcome;
+    reactionResult.statusEmoji = reactionSettingEmoji(setting);
+    try {
+      const sync = await syncIssueReactions({
+        client,
+        owner,
+        repo,
+        issueNumber,
+        desiredSetting: setting,
+        removePrevious: true,
+        identities: reactionIdentities,
+        logger
+      });
+      reactionResult.finalReaction = sync.applied;
+      if (sync.removed.length > 0) reactionResult.removed = sync.removed;
+      if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+      if (sync.errors.length > 0) {
+        const combined = sync.errors.join("; ");
+        reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${combined}` : combined;
+      }
+    } catch (error) {
+      reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${errorMessage(error)}` : errorMessage(error);
+      logger.warn(`Could not apply final reaction to issue #${issueNumber}: ${errorMessage(error)}. Classification was still processed.`);
+    }
+  };
   const repoLabels = await client.listLabels(owner, repo);
   const existingByLower = new Map(repoLabels.map((label) => [label.name.toLowerCase(), label]));
   const classification = await runIssueClassification({
@@ -11711,11 +12277,13 @@ async function runIssueIntelligence(options) {
   });
   if (!classification.result) {
     logger.warn(`Issue #${issueNumber} was not classified because AI review was unavailable. No labels were guessed.`);
+    await applyFinalIssueReaction("uncertain");
     return {
       ...baseResult,
       skipped: false,
       reason: "AI classification was unavailable. No labels were applied.",
-      aiStatus: classification.status
+      aiStatus: classification.status,
+      ...reactionsEnabled ? { reactions: reactionResult } : {}
     };
   }
   const selection = selectLabels({
@@ -11788,6 +12356,7 @@ async function runIssueIntelligence(options) {
   } catch (error) {
     logger.warn(`Could not persist local classification state: ${errorMessage(error)}`);
   }
+  await applyFinalIssueReaction(selectedNames.length > 0 ? "classified" : "uncertain");
   logger.info(
     `Issue #${issueNumber}: classified labels [${selectedNames.join(", ") || "none"}], added [${added.join(", ") || "none"}].`
   );
@@ -11800,7 +12369,8 @@ async function runIssueIntelligence(options) {
     labelsCreated: created,
     commentPosted,
     aiStatus: classification.status,
-    marker
+    marker,
+    ...reactionsEnabled ? { reactions: reactionResult } : {}
   };
 }
 
@@ -12673,7 +13243,7 @@ async function runAction(options = {}) {
         `- Pull request: #${prNumber} at \`${shortSha(review.state?.headSha ?? configRef)}\``,
         `- Open findings: ${review.openCount}${severityText ? ` (${severityText})` : ""}`,
         `- Review event: \`${review.reviewEvent ?? "COMMENT"}\` \xB7 Check: \`${review.checkConclusion ?? "success"}\``,
-        `- AI: ${describeAIStatus(review.aiStatus ?? { enabled: false, used: false, providers: [] })}`,
+        `- AI: ${describeAIStatus2(review.aiStatus ?? { enabled: false, used: false, providers: [] })}`,
         ...review.reviewUrl ? [`- Review: ${review.reviewUrl}`] : []
       ].join("\n")
     );
@@ -12681,7 +13251,7 @@ async function runAction(options = {}) {
     writeGitHubOutput(outputsPath, "open_count", String(review.openCount));
     writeGitHubOutput(outputsPath, "review_event", review.reviewEvent ?? "");
     writeGitHubOutput(outputsPath, "check_conclusion", review.checkConclusion ?? "");
-    writeGitHubOutput(outputsPath, "ai_status", describeAIStatus(review.aiStatus ?? { enabled: false, used: false, providers: [] }));
+    writeGitHubOutput(outputsPath, "ai_status", describeAIStatus2(review.aiStatus ?? { enabled: false, used: false, providers: [] }));
     writeGitHubOutput(outputsPath, "labels_applied", "");
     writeGitHubOutput(outputsPath, "report_path", "");
     if (review.reviewUrl) writeGitHubOutput(outputsPath, "review_url", review.reviewUrl);
@@ -12723,7 +13293,7 @@ async function runAction(options = {}) {
     writeGitHubOutput(outputsPath, "open_count", "0");
     writeGitHubOutput(outputsPath, "review_event", "");
     writeGitHubOutput(outputsPath, "check_conclusion", "");
-    writeGitHubOutput(outputsPath, "ai_status", issues.aiStatus ? describeAIStatus(issues.aiStatus) : "not_run");
+    writeGitHubOutput(outputsPath, "ai_status", issues.aiStatus ? describeAIStatus2(issues.aiStatus) : "not_run");
     writeGitHubOutput(outputsPath, "labels_applied", issues.labelsClassified.join(","));
     writeGitHubOutput(outputsPath, "report_path", "");
     return { ok: true, mode: "issues", skipped: issues.skipped, ...issues.reason ? { reason: issues.reason } : {}, labelsApplied: issues.labelsClassified, issues };

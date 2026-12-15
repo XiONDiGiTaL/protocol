@@ -2,6 +2,32 @@
 
 All notable changes to PRØTOCOL are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- **Pull request reaction lifecycle and persistent summary comment** (`src/reactions.ts`, `src/review.ts`, `src/github.ts`)
+  - Creates or identifies one PRØTOCOL summary comment marked with `<!-- protocol:pr-summary:v1 -->`, adds an in-progress 👀 reaction, and updates the same comment across commits.
+  - Clean reviews get a ✅ summary badge and completion reaction; changes-required reviews get ❌ with a severity table and link to the detailed review; warning-only reviews get ⚠️ and clearly distinguish non-blocking warnings.
+  - Removes only PRØTOCOL's own previous status reactions before applying the final reaction. Human reactions are never modified, and repeated runs do not duplicate reactions or comments.
+  - New commits refresh the summary, reaction, and resolved findings. A skipped commit leaves the existing reaction state unchanged.
+  - Reaction failures are caught and logged without blocking review, inline comments, or the check run.
+- **Configurable native review decisions** (`reactions.review_decisions`)
+  - Supports `comment_only` (default), `approve_when_clean`, and `request_changes`, plus `approve_when_clean` and `request_changes_on_high_severity` flags and the legacy `pull_requests.review.policy`.
+  - Never approves PRØTOCOL's own pull requests and avoids duplicate `APPROVE`/`REQUEST_CHANGES` reviews for the same commit by falling back to `COMMENT` when a trusted decision already exists.
+  - The default comment-only configuration does not approve or request changes without an explicit policy.
+- **Issue reactions** (`src/issues.ts`)
+  - Independently configurable reactions on newly opened issues only: 👀 during analysis, ✅ when classification succeeds, and ⚠️ when classification is uncertain or AI is unavailable. Never uses ❌ or a negative vote to reject a bug report; never modifies existing issue reactions or backfills history.
+  - Reaction failures do not block label classification or the classification comment.
+- **Reaction configuration and permissions**
+  - Added the `reactions` configuration block with validation for GitHub-supported reaction contents and semantic aliases (`white_check_mark`, `x`, `warning`, `mag`). GitHub has no native checkmark/X/warning reaction, so aliases resolve to supported contents while the exact emoji is shown in the PR summary badge. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions).
+  - Added `issues: write` to review jobs/templates for PR summary comments and reactions. Only the existing required permissions are granted: `contents: read`, `pull-requests: write`, `issues: write`, `checks: write`.
+
+### Verification
+
+- `npm run check`: typecheck, build, and 69/69 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior.
+- Not live-verified: real GitHub reaction and summary-comment behavior against github.com. Local fake GitHub tests validate the request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges.
+
 ## [1.0.0] - 2026-12-15
 
 First production release.

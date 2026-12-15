@@ -29,17 +29,17 @@ Please allow reasonable time for a fix before public disclosure.
 - The optional automatic fork lane (`templates/protocol-review-target.yml`) uses `pull_request_target` **without** checkout of PR code. Since December 2, 2026, GitHub blocks `pull_request_target` by default in public repositories; an administrator must explicitly allow it for that single workflow file with an Actions event policy. Scope the policy to the workflow file, run the action from the pinned tag `XiONDiGiTaL/protocol@v1` or a commit SHA, and never add PR-head checkout or build steps to these workflows. See [docs/WORKFLOWS.md](docs/WORKFLOWS.md).
 - The action never executes repository test scripts, build scripts, or arbitrary code from the pull request.
 - Configuration for PR review is loaded from the base commit SHA, not the PR head, so a contributor cannot relax review policy in the PR being reviewed.
-- Suggested patches are never committed. Pull requests are never merged or approved automatically unless the repository explicitly sets `policy: approve_when_clean` and no findings are open.
+- Suggested patches are never committed. Pull requests are never merged or approved automatically unless the repository explicitly enables `policy: approve_when_clean` or `reactions.review_decisions` approval settings and no findings are open. PRØTOCOL never approves its own pull requests.
 
 ### Least privilege
 
 Templates set top-level `permissions: {}` and grant only what each job needs:
 
-- Review: `contents: read`, `pull-requests: write`, `checks: write` (which also permits reading existing check runs).
-- Issues: `contents: read`, `issues: write`.
+- Review: `contents: read`, `pull-requests: write`, `issues: write` (for the persistent PR summary comment and PRØTOCOL's own reactions), `checks: write` (which also permits reading existing check runs).
+- Issues: `contents: read`, `issues: write` (labels, classification comment, and issue reactions).
 - Intelligence: `contents: read`, `pull-requests: read`, `issues: write` (remove `issues: write` when `publish_report: false`).
 
-The token never gets `contents: write`, so PRØTOCOL cannot push code or modify repository contents.
+The token never gets `contents: write`, so PRØTOCOL cannot push code or modify repository contents. Reaction updates only remove reactions authored by PRØTOCOL's own authenticated/bot identity on its own summary comment or the newly opened issue being classified; human-authored reactions are never modified.
 
 ### Credentials and secrets
 

@@ -7,6 +7,7 @@ import {
   type Severity
 } from './types.js';
 import { isRecord } from './util.js';
+import { REACTION_SETTINGS, type ReactionSetting } from './reactions.js';
 
 export class ConfigError extends Error {
   constructor(message: string) {
@@ -34,6 +35,31 @@ export interface AIConfig {
 export interface LabelConfig {
   description?: string;
   broad?: boolean;
+}
+
+export type ReviewDecisionMode = 'comment_only' | 'approve_when_clean' | 'request_changes';
+
+export interface ReactionConfig {
+  enabled: boolean;
+  pull_requests: {
+    enabled: boolean;
+    in_progress: ReactionSetting;
+    approved: ReactionSetting;
+    denied: ReactionSetting;
+    warning: ReactionSetting;
+    remove_previous: boolean;
+  };
+  issues: {
+    enabled: boolean;
+    in_progress: ReactionSetting;
+    classified: ReactionSetting;
+    uncertain: ReactionSetting;
+  };
+  review_decisions: {
+    mode: ReviewDecisionMode;
+    approve_when_clean: boolean;
+    request_changes_on_high_severity: boolean;
+  };
 }
 
 export interface ProtocolConfig {
@@ -83,6 +109,7 @@ export interface ProtocolConfig {
     };
     labels: Record<string, LabelConfig>;
   };
+  reactions: ReactionConfig;
   repository_intelligence: {
     enabled: boolean;
     recurring_issue_detection: boolean;
@@ -179,6 +206,28 @@ export function defaultConfig(): ProtocolConfig {
         compatibility: { description: 'Compatibility issue', broad: true },
         configuration: { description: 'Settings or configuration issue', broad: true },
         documentation: { description: 'Documentation issue', broad: true }
+      }
+    },
+    reactions: {
+      enabled: true,
+      pull_requests: {
+        enabled: true,
+        in_progress: 'eyes',
+        approved: 'white_check_mark',
+        denied: 'x',
+        warning: 'warning',
+        remove_previous: true
+      },
+      issues: {
+        enabled: true,
+        in_progress: 'eyes',
+        classified: 'white_check_mark',
+        uncertain: 'warning'
+      },
+      review_decisions: {
+        mode: 'comment_only',
+        approve_when_clean: false,
+        request_changes_on_high_severity: false
       }
     },
     repository_intelligence: {
@@ -323,6 +372,7 @@ export function validateConfig(raw: unknown): ProtocolConfig {
       'general',
       'pull_requests',
       'issues',
+      'reactions',
       'repository_intelligence',
       'security'
     ],
@@ -683,6 +733,100 @@ export function validateConfig(raw: unknown): ProtocolConfig {
   if (issues.labels !== undefined) {
     config.issues.labels = mapLabelConfig(issues.labels, 'issues.labels');
   }
+
+  const reactions = section(root.reactions, 'reactions');
+  rejectUnknown(reactions, ['enabled', 'pull_requests', 'issues', 'review_decisions'], 'reactions');
+  config.reactions.enabled = booleanAt(reactions.enabled, 'reactions.enabled', true);
+
+  const reactionPr = section(reactions.pull_requests, 'reactions.pull_requests');
+  rejectUnknown(
+    reactionPr,
+    ['enabled', 'in_progress', 'approved', 'denied', 'warning', 'remove_previous'],
+    'reactions.pull_requests'
+  );
+  config.reactions.pull_requests.enabled = booleanAt(
+    reactionPr.enabled,
+    'reactions.pull_requests.enabled',
+    true
+  );
+  config.reactions.pull_requests.in_progress = enumAt<ReactionSetting>(
+    reactionPr.in_progress,
+    'reactions.pull_requests.in_progress',
+    'eyes',
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.approved = enumAt<ReactionSetting>(
+    reactionPr.approved,
+    'reactions.pull_requests.approved',
+    'white_check_mark',
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.denied = enumAt<ReactionSetting>(
+    reactionPr.denied,
+    'reactions.pull_requests.denied',
+    'x',
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.warning = enumAt<ReactionSetting>(
+    reactionPr.warning,
+    'reactions.pull_requests.warning',
+    'warning',
+    REACTION_SETTINGS
+  );
+  config.reactions.pull_requests.remove_previous = booleanAt(
+    reactionPr.remove_previous,
+    'reactions.pull_requests.remove_previous',
+    true
+  );
+
+  const reactionIssues = section(reactions.issues, 'reactions.issues');
+  rejectUnknown(
+    reactionIssues,
+    ['enabled', 'in_progress', 'classified', 'uncertain'],
+    'reactions.issues'
+  );
+  config.reactions.issues.enabled = booleanAt(reactionIssues.enabled, 'reactions.issues.enabled', true);
+  config.reactions.issues.in_progress = enumAt<ReactionSetting>(
+    reactionIssues.in_progress,
+    'reactions.issues.in_progress',
+    'eyes',
+    REACTION_SETTINGS
+  );
+  config.reactions.issues.classified = enumAt<ReactionSetting>(
+    reactionIssues.classified,
+    'reactions.issues.classified',
+    'white_check_mark',
+    REACTION_SETTINGS
+  );
+  config.reactions.issues.uncertain = enumAt<ReactionSetting>(
+    reactionIssues.uncertain,
+    'reactions.issues.uncertain',
+    'warning',
+    REACTION_SETTINGS
+  );
+
+  const decisions = section(reactions.review_decisions, 'reactions.review_decisions');
+  rejectUnknown(
+    decisions,
+    ['mode', 'approve_when_clean', 'request_changes_on_high_severity'],
+    'reactions.review_decisions'
+  );
+  config.reactions.review_decisions.mode = enumAt<ReviewDecisionMode>(
+    decisions.mode,
+    'reactions.review_decisions.mode',
+    'comment_only',
+    ['comment_only', 'approve_when_clean', 'request_changes']
+  );
+  config.reactions.review_decisions.approve_when_clean = booleanAt(
+    decisions.approve_when_clean,
+    'reactions.review_decisions.approve_when_clean',
+    false
+  );
+  config.reactions.review_decisions.request_changes_on_high_severity = booleanAt(
+    decisions.request_changes_on_high_severity,
+    'reactions.review_decisions.request_changes_on_high_severity',
+    false
+  );
 
   const intelligence = section(root.repository_intelligence, 'repository_intelligence');
   rejectUnknown(

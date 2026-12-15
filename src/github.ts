@@ -8,6 +8,7 @@ import type {
   PullRequestInfo,
   RelatedCommit,
   RepoTreeEntry,
+  GitHubReaction,
   RepositoryInfo,
   ReviewCommentInput
 } from './types.js';
@@ -336,6 +337,79 @@ export class GitHubClient {
     return this.request<Record<string, unknown>>('POST', `/repos/${owner}/${repo}/issues/${number}/comments`, {
       body: { body }
     });
+  }
+
+  async updateIssueComment(
+    owner: string,
+    repo: string,
+    commentId: number,
+    body: string
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      'PATCH',
+      `/repos/${owner}/${repo}/issues/comments/${commentId}`,
+      { body: { body }, retry: true }
+    );
+  }
+
+  async listIssueCommentReactions(owner: string, repo: string, commentId: number): Promise<GitHubReaction[]> {
+    return this.paginate<GitHubReaction>(`/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`);
+  }
+
+  async createIssueCommentReaction(
+    owner: string,
+    repo: string,
+    commentId: number,
+    content: string
+  ): Promise<GitHubReaction> {
+    return this.request<GitHubReaction>(
+      'POST',
+      `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions`,
+      { body: { content }, retry: true }
+    );
+  }
+
+  async deleteIssueCommentReaction(
+    owner: string,
+    repo: string,
+    commentId: number,
+    reactionId: number
+  ): Promise<void> {
+    await this.request<unknown>(
+      'DELETE',
+      `/repos/${owner}/${repo}/issues/comments/${commentId}/reactions/${reactionId}`,
+      { allow404: true, retry: true }
+    );
+  }
+
+  async listIssueReactions(owner: string, repo: string, issueNumber: number): Promise<GitHubReaction[]> {
+    return this.paginate<GitHubReaction>(`/repos/${owner}/${repo}/issues/${issueNumber}/reactions`);
+  }
+
+  async createIssueReaction(
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    content: string
+  ): Promise<GitHubReaction> {
+    return this.request<GitHubReaction>(
+      'POST',
+      `/repos/${owner}/${repo}/issues/${issueNumber}/reactions`,
+      { body: { content }, retry: true }
+    );
+  }
+
+  async deleteIssueReaction(
+    owner: string,
+    repo: string,
+    issueNumber: number,
+    reactionId: number
+  ): Promise<void> {
+    await this.request<unknown>(
+      'DELETE',
+      `/repos/${owner}/${repo}/issues/${issueNumber}/reactions/${reactionId}`,
+      { allow404: true, retry: true }
+    );
   }
 
   async getIssue(owner: string, repo: string, number: number): Promise<IssueInfo> {

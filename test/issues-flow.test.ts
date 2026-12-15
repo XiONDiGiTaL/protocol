@@ -158,13 +158,22 @@ test('newly opened issue is classified once, preserves existing labels, and post
     assert.ok(lastPrompt.includes('crash'));
     assert.ok(!lastPrompt.includes('test-ai-key'));
     assert.ok(!lastPrompt.includes('test-github-token'));
-    assert.equal(ghServer.gh.requestLog.some((request) => request.method === 'DELETE'), false);
+    assert.equal(
+      ghServer.gh.requestLog.some((request) => request.method === 'DELETE' && !request.path.includes('/reactions/')),
+      false,
+      'no non-reaction resources are deleted'
+    );
     assert.equal(
       ghServer.gh.requestLog.some(
         (request) => request.method === 'POST' && request.path === '/repos/XiONDiGiTaL/protocol/labels'
       ),
       false,
       'missing labels are not created by default'
+    );
+    assert.deepEqual(
+      ghServer.gh.issueReactions(10).filter((reaction) => reaction.user.login === ghServer.gh.bot.login).map((reaction) => reaction.content),
+      ['rocket'],
+      'classified issue keeps only the resolved GitHub completion reaction'
     );
 
     const outputs = await readFile(outputPath, 'utf8');
@@ -335,7 +344,15 @@ test('issue classification fails gracefully when AI is unavailable and never gue
     assert.equal(result.issues?.aiStatus?.used, false);
     assert.deepEqual(ghServer.gh.issueLabels(40), []);
     assert.equal((ghServer.gh.issueComments.get(40) ?? []).length, 0);
-    assert.equal(ghServer.gh.requestLog.some((request) => request.method === 'POST'), false);
+    assert.equal(
+      ghServer.gh.requestLog.some((request) => request.method === 'POST' && !request.path.endsWith('/reactions')),
+      false
+    );
+    assert.deepEqual(
+      ghServer.gh.issueReactions(40).filter((reaction) => reaction.user.login === ghServer.gh.bot.login).map((reaction) => reaction.content),
+      ['confused'],
+      'uncertain classification replaces the in-progress reaction without using a negative vote'
+    );
   } finally {
     await ghServer.close();
     await aiServer.close();

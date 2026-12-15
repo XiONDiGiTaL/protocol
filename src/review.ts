@@ -18,16 +18,25 @@ import { scanDependencies } from './static/dependencies.js';
 import {
   findLatestReviewState,
   formatInlineComment,
-  formatReviewSummary
+  formatPrSummaryComment,
+  formatReviewSummary,
+  isTrustedGitHubAuthor
 } from './reporting.js';
+import {
+  preparePrSummaryComment,
+  reactionSettingEmoji,
+  syncCommentReactions
+} from './reactions.js';
 import {
   meetsSeverity,
   type AIStatus,
   type ClassifiedFinding,
   type Finding,
+  type PullRequestInfo,
   type RawFinding,
   type ReviewCommentInput,
   type ReviewState,
+  type Severity,
   type ToolStatus
 } from './types.js';
 import { errorMessage, shortSha } from './util.js';
@@ -48,6 +57,19 @@ export interface RunReviewOptions {
   semgrepRunner?: ProcessRunner;
 }
 
+export interface ReviewReactionResult {
+  enabled: boolean;
+  outcome?: 'clean' | 'changes_required' | 'warning';
+  statusEmoji?: string;
+  inProgressReaction?: string;
+  finalReaction?: string;
+  removed?: string[];
+  summaryCommentId?: number;
+  summaryCommentUrl?: string;
+  summaryCommentUpdated?: boolean;
+  error?: string;
+}
+
 export interface RunReviewResult {
   skipped: boolean;
   reason?: string;
@@ -64,6 +86,7 @@ export interface RunReviewResult {
   reviewBody?: string;
   reviewUrl?: string;
   toolStatuses: ToolStatus[];
+  reactions?: ReviewReactionResult;
 }
 
 function emptyAIStatus(config: ProtocolConfig, detail: string): AIStatus {
@@ -80,6 +103,27 @@ function filterRawForPolicy(raw: RawFinding[], config: ProtocolConfig): RawFindi
   return raw
     .filter((finding) => categories.has(finding.category))
     .filter((finding) => meetsSeverity(finding.severity, config.pull_requests.review.minimum_severity));
+}
+
+function isOwnPullRequest(pull: PullRequestInfo, trustedLogin: string | null): boolean {
+  const author = pull.user?.login?.trim().toLowerCase();
+  if (!author) return true;
+  if (author === 'github-actions[bot]' || author === 'protocol[bot]') return true;
+  if (trustedLogin && author === trustedLogin.trim().toLowerCase()) return true;
+  return false;
+}
+
+function hasExistingReviewDecision(
+  reviews: Array<Record<string, unknown>>,
+  trustedLogin: string | null,
+  headSha: string
+): boolean {
+  return reviews.some((review) => {
+    if (String(review.commit_id ?? '') !== headSha) return false;
+    const state = String(review.state ?? '').toUpperCase();
+    if (state !== 'APPROVED' && state !== 'CHANGES_REQUESTED') return false;
+    return isTrustedGitHubAuthor(review.user, trustedLogin);
+  });
 }
 
 export async function runReview(options: RunReviewOptions): Promise<RunReviewResult> {
@@ -112,6 +156,52 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
       toolStatuses: [],
       state: previousState
     };
+  }
+
+  const reactionsEnabled = config.reactions.enabled && config.reactions.pull_requests.enabled;
+  const reactionResult: ReviewReactionResult = { enabled: reactionsEnabled };
+  const reactionIdentities: Array<string | null | undefined> = [];
+  if (trustedLogin) reactionIdentities.push(trustedLogin);
+  let summaryCommentId: number | undefined;
+
+  if (reactionsEnabled) {
+    try {
+      const summary = await preparePrSummaryComment({
+        client,
+        owner,
+        repo,
+        prNumber,
+        trustedLogin,
+        headSha,
+        displayEmoji: reactionSettingEmoji(config.reactions.pull_requests.in_progress),
+        run: (previousState?.run ?? 0) + 1
+      });
+      summaryCommentId = summary.commentId;
+      reactionResult.summaryCommentId = summary.commentId;
+      if (summary.htmlUrl) reactionResult.summaryCommentUrl = summary.htmlUrl;
+      if (summary.authorLogin) reactionIdentities.push(summary.authorLogin);
+      try {
+        const sync = await syncCommentReactions({
+          client,
+          owner,
+          repo,
+          commentId: summary.commentId,
+          desiredSetting: config.reactions.pull_requests.in_progress,
+          removePrevious: config.reactions.pull_requests.remove_previous,
+          identities: reactionIdentities,
+          logger
+        });
+        reactionResult.inProgressReaction = sync.applied;
+        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+        if (sync.errors.length > 0) reactionResult.error = sync.errors.join('; ');
+      } catch (error) {
+        reactionResult.error = errorMessage(error);
+        logger.warn(`Could not apply in-progress reaction: ${errorMessage(error)}. The review will continue.`);
+      }
+    } catch (error) {
+      reactionResult.error = errorMessage(error);
+      logger.warn(`Could not create or update the PRØTOCOL PR summary comment: ${errorMessage(error)}. The review will continue without reactions.`);
+    }
   }
 
   const files = await client.listPullFiles(owner, repo, prNumber);
@@ -303,15 +393,51 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   const checkFails = currentForPolicy.some((item) => meetsSeverity(item.finding.severity, checkThreshold));
   const checkConclusion = checkFails ? 'failure' : 'success';
 
+  const reviewDecisions = config.reactions.review_decisions;
+  const legacyPolicy = config.pull_requests.review.policy;
+  const allowApprove =
+    legacyPolicy === 'approve_when_clean' ||
+    reviewDecisions.mode === 'approve_when_clean' ||
+    reviewDecisions.approve_when_clean;
+  const requestThreshold: Severity | null =
+    legacyPolicy === 'request_changes'
+      ? config.pull_requests.review.request_changes_on
+      : reviewDecisions.mode === 'request_changes'
+        ? config.pull_requests.review.request_changes_on
+        : reviewDecisions.request_changes_on_high_severity
+          ? 'high'
+          : null;
+  const ownPullRequest = isOwnPullRequest(pull, trustedLogin);
   let reviewEvent: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' = 'COMMENT';
-  if (config.pull_requests.review.policy === 'approve_when_clean' && stillOpen.length === 0) {
-    reviewEvent = 'APPROVE';
+  if (stillOpen.length === 0) {
+    if (allowApprove && !ownPullRequest) {
+      reviewEvent = 'APPROVE';
+    } else if (allowApprove && ownPullRequest) {
+      logger.info('Skipping APPROVE review: PRØTOCOL does not approve its own pull requests.');
+    }
   } else if (
-    config.pull_requests.review.policy === 'request_changes' &&
-    currentForPolicy.some((item) => meetsSeverity(item.finding.severity, config.pull_requests.review.request_changes_on))
+    requestThreshold !== null &&
+    currentForPolicy.some((item) => meetsSeverity(item.finding.severity, requestThreshold))
   ) {
     reviewEvent = 'REQUEST_CHANGES';
   }
+  if (reviewEvent !== 'COMMENT' && hasExistingReviewDecision(reviews, trustedLogin, headSha)) {
+    logger.info(`Skipping duplicate ${reviewEvent} review for ${shortSha(headSha)}; posting a COMMENT review instead.`);
+    reviewEvent = 'COMMENT';
+  }
+
+  const openSeverityCounts = severityCounts(stillOpen.map((item) => item.finding));
+  const hasBlockingFindings = stillOpen.some(
+    (item) => item.finding.severity === 'critical' || item.finding.severity === 'high'
+  );
+  const reactionOutcome: 'clean' | 'changes_required' | 'warning' =
+    stillOpen.length === 0 ? 'clean' : hasBlockingFindings ? 'changes_required' : 'warning';
+  const finalReactionSetting =
+    reactionOutcome === 'clean'
+      ? config.reactions.pull_requests.approved
+      : reactionOutcome === 'changes_required'
+        ? config.reactions.pull_requests.denied
+        : config.reactions.pull_requests.warning;
 
   const inlineComments: ReviewCommentInput[] = [];
   const inlineLimit = config.pull_requests.review.max_inline_comments;
@@ -407,6 +533,64 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     logger.warn(`Could not create PRØTOCOL check run: ${errorMessage(error)}. The review was still posted.`);
   }
 
+  if (reactionsEnabled) {
+    reactionResult.outcome = reactionOutcome;
+    reactionResult.statusEmoji = reactionSettingEmoji(finalReactionSetting);
+    if (summaryCommentId !== undefined) {
+      const reviewUrl =
+        createdReview?.html_url && /^https?:\/\//i.test(createdReview.html_url) ? createdReview.html_url : undefined;
+      try {
+        await client.updateIssueComment(
+          owner,
+          repo,
+          summaryCommentId,
+          formatPrSummaryComment({
+            status: reactionOutcome,
+            emoji: reactionSettingEmoji(finalReactionSetting),
+            headSha,
+            run: state.run,
+            reviewEvent,
+            checkConclusion,
+            changesRequired: checkConclusion === 'failure' || reviewEvent === 'REQUEST_CHANGES',
+            counts: openSeverityCounts,
+            openCount,
+            ...(reviewUrl ? { reviewUrl } : {})
+          })
+        );
+        reactionResult.summaryCommentUpdated = true;
+      } catch (error) {
+        logger.warn(`Could not update the PRØTOCOL PR summary comment: ${errorMessage(error)}.`);
+        reactionResult.error = reactionResult.error
+          ? `${reactionResult.error}; ${errorMessage(error)}`
+          : errorMessage(error);
+      }
+      try {
+        const sync = await syncCommentReactions({
+          client,
+          owner,
+          repo,
+          commentId: summaryCommentId,
+          desiredSetting: finalReactionSetting,
+          removePrevious: config.reactions.pull_requests.remove_previous,
+          identities: reactionIdentities,
+          logger
+        });
+        reactionResult.finalReaction = sync.applied;
+        if (sync.removed.length > 0) reactionResult.removed = sync.removed;
+        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+        if (sync.errors.length > 0) {
+          const combined = sync.errors.join('; ');
+          reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${combined}` : combined;
+        }
+      } catch (error) {
+        logger.warn(`Could not apply the final PRØTOCOL reaction: ${errorMessage(error)}. The review was still posted.`);
+        reactionResult.error = reactionResult.error
+          ? `${reactionResult.error}; ${errorMessage(error)}`
+          : errorMessage(error);
+      }
+    }
+  }
+
   const newFindings = classified.filter((item) => item.state === 'new' || item.state === 'regression').length;
   const resolvedFindings = classified.filter((item) => item.state === 'resolved').length;
   logger.info(
@@ -427,7 +611,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     state,
     reviewBody,
     ...(createdReview?.html_url ? { reviewUrl: createdReview.html_url } : {}),
-    toolStatuses
+    toolStatuses,
+    ...(reactionsEnabled ? { reactions: reactionResult } : {})
   };
 }
 

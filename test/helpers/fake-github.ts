@@ -79,6 +79,15 @@ interface FakeComment {
   html_url: string;
 }
 
+export interface FakeReaction {
+  id: number;
+  content: string;
+  user: Record<string, unknown>;
+  created_at: string;
+}
+
+const SUPPORTED_REACTION_CONTENTS = new Set(['+1', '-1', 'laugh', 'confused', 'heart', 'hooray', 'rocket', 'eyes']);
+
 interface RecordedRequest {
   method: string;
   path: string;
@@ -115,12 +124,14 @@ export class FakeGitHub {
   reviews = new Map<number, FakeReview[]>();
   reviewComments = new Map<number, FakeReviewComment[]>();
   issueComments = new Map<number, FakeComment[]>();
+  reactions = new Map<string, FakeReaction[]>();
   issues = new Map<number, FakeIssue>();
   labels = new Map<string, { name: string; description: string | null; color: string }>();
   checkRuns = new Map<string, Array<Record<string, unknown>>>();
   requestLog: RecordedRequest[] = [];
   rejectReviewEvents = new Set<string>();
   failCheckRunsStatus: number | null = null;
+  failReactionsStatus: number | null = null;
   nextId = 1000;
   nextIssueNumber = 100;
   server!: http.Server;
@@ -161,11 +172,18 @@ export class FakeGitHub {
     review: Partial<FakeReview> & { body: string; event?: string }
   ): FakeReview {
     this.nextId += 1;
+    const event = review.event ?? 'COMMENT';
+    const state =
+      event === 'APPROVE' || event === 'APPROVED'
+        ? 'APPROVED'
+        : event === 'REQUEST_CHANGES' || event === 'CHANGES_REQUESTED'
+          ? 'CHANGES_REQUESTED'
+          : 'COMMENTED';
     const stored: FakeReview = {
       id: this.nextId,
       body: review.body,
-      event: review.event ?? 'COMMENT',
-      state: review.event === 'APPROVED' ? 'APPROVED' : review.event === 'CHANGES_REQUESTED' ? 'CHANGES_REQUESTED' : 'COMMENTED',
+      event,
+      state,
       commit_id: review.commit_id ?? '',
       user: review.user ?? this.bot,
       submitted_at: review.submitted_at ?? new Date().toISOString(),
@@ -210,6 +228,99 @@ export class FakeGitHub {
     this.nextId += 1;
     list.push({ id: this.nextId, app: { slug: 'ci' }, ...check });
     this.checkRuns.set(sha, list);
+  }
+
+  addIssueCommentReaction(
+    commentId: number,
+    content: string,
+    user: Record<string, unknown> = { login: 'maintainer', type: 'User' }
+  ): FakeReaction {
+    return this.seedReaction(`issue-comment:${commentId}`, content, user);
+  }
+
+  addIssueReaction(
+    issueNumber: number,
+    content: string,
+    user: Record<string, unknown> = { login: 'maintainer', type: 'User' }
+  ): FakeReaction {
+    return this.seedReaction(`issue:${issueNumber}`, content, user);
+  }
+
+  issueCommentReactions(commentId: number): FakeReaction[] {
+    return this.reactions.get(`issue-comment:${commentId}`) ?? [];
+  }
+
+  issueReactions(issueNumber: number): FakeReaction[] {
+    return this.reactions.get(`issue:${issueNumber}`) ?? [];
+  }
+
+  private seedReaction(key: string, content: string, user: Record<string, unknown>): FakeReaction {
+    this.nextId += 1;
+    const reaction: FakeReaction = {
+      id: this.nextId,
+      content,
+      user,
+      created_at: new Date().toISOString()
+    };
+    const list = this.reactions.get(key) ?? [];
+    list.push(reaction);
+    this.reactions.set(key, list);
+    return reaction;
+  }
+
+  private findIssueComment(commentId: number): FakeComment | undefined {
+    for (const list of this.issueComments.values()) {
+      const found = list.find((comment) => comment.id === commentId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  private handleReactions(
+    method: string,
+    res: http.ServerResponse,
+    key: string,
+    reactionIdRaw: string | undefined,
+    body: unknown,
+    query: Record<string, string>,
+    targetExists: boolean
+  ): void {
+    if (this.failReactionsStatus !== null) {
+      return this.send(res, this.failReactionsStatus, { message: 'Reaction service unavailable' });
+    }
+    if (!targetExists) return this.send(res, 404, { message: 'Not Found' });
+    const list = this.reactions.get(key) ?? [];
+    if (method === 'GET' && reactionIdRaw === undefined) {
+      return this.send(res, 200, paginate(list, query));
+    }
+    if (method === 'POST' && reactionIdRaw === undefined) {
+      const input = (body ?? {}) as Record<string, unknown>;
+      const content = typeof input.content === 'string' ? input.content : '';
+      if (!SUPPORTED_REACTION_CONTENTS.has(content)) {
+        return this.send(res, 422, { message: 'Validation Failed' });
+      }
+      const existing = list.find(
+        (reaction) =>
+          reaction.content === content &&
+          String((reaction.user as Record<string, unknown>).login ?? '') === this.bot.login
+      );
+      if (existing) return this.send(res, 200, existing);
+      const reaction = this.seedReaction(key, content, this.bot);
+      return this.send(res, 201, reaction);
+    }
+    if (method === 'DELETE' && reactionIdRaw !== undefined) {
+      const reactionId = Number(reactionIdRaw);
+      const index = list.findIndex((reaction) => reaction.id === reactionId);
+      if (index < 0) return this.send(res, 404, { message: 'Not Found' });
+      const reaction = list[index]!;
+      if (String((reaction.user as Record<string, unknown>).login ?? '') !== this.bot.login) {
+        return this.send(res, 403, { message: 'Only the reaction author can remove this reaction' });
+      }
+      list.splice(index, 1);
+      this.reactions.set(key, list);
+      return this.send(res, 204, undefined);
+    }
+    return this.send(res, 405, { message: 'Method Not Allowed' });
   }
 
   issueLabels(number: number): string[] {
@@ -374,6 +485,44 @@ export class FakeGitHub {
           issue.updated_at = new Date().toISOString();
           return this.send(res, 200, this.issueResponse(issue));
         }
+      }
+      const issueCommentIdMatch = path.match(new RegExp(`^${escapeRegExp(reposPrefix)}/issues/comments/(\\d+)$`));
+      if (issueCommentIdMatch && method === 'PATCH') {
+        const comment = this.findIssueComment(Number(issueCommentIdMatch[1]));
+        if (!comment) return this.send(res, 404, { message: 'Not Found' });
+        const input = (body ?? {}) as Record<string, unknown>;
+        if (typeof input.body === 'string') comment.body = input.body;
+        return this.send(res, 200, comment);
+      }
+      const issueCommentReactionsMatch = path.match(
+        new RegExp(`^${escapeRegExp(reposPrefix)}/issues/comments/(\\d+)/reactions(?:/(\\d+))?$`)
+      );
+      if (issueCommentReactionsMatch) {
+        const commentId = Number(issueCommentReactionsMatch[1]);
+        return this.handleReactions(
+          method,
+          res,
+          `issue-comment:${commentId}`,
+          issueCommentReactionsMatch[2],
+          body,
+          query,
+          Boolean(this.findIssueComment(commentId))
+        );
+      }
+      const issueReactionsMatch = path.match(
+        new RegExp(`^${escapeRegExp(reposPrefix)}/issues/(\\d+)/reactions(?:/(\\d+))?$`)
+      );
+      if (issueReactionsMatch) {
+        const issueNumber = Number(issueReactionsMatch[1]);
+        return this.handleReactions(
+          method,
+          res,
+          `issue:${issueNumber}`,
+          issueReactionsMatch[2],
+          body,
+          query,
+          this.issues.has(issueNumber) || this.pulls.has(issueNumber)
+        );
       }
       const issueCommentsMatch = path.match(new RegExp(`^${escapeRegExp(reposPrefix)}/issues/(\\d+)/comments$`));
       if (issueCommentsMatch) {

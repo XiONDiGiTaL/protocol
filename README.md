@@ -65,7 +65,8 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Review history** — Included. Stores compressed state in a hidden marker in the review body so findings persist across commits without an external database.
 - **Finding deduplication** — Included. Previously reported open findings are not reposted as duplicate inline comments when `duplicate_suppression: true`.
 - **Resolution tracking and regressions** — Included. Resolved findings are recorded when a complete analysis no longer reports them; a resolved finding that returns in a later commit is marked as a regression.
-- **Review policies** — Included. Supports `comment`, `approve_when_clean`, and `request_changes`, with a safe fallback to `COMMENT` if GitHub rejects a policy event.
+- **Review policies** — Included. Supports `comment`, `approve_when_clean`, and `request_changes`, with a safe fallback to `COMMENT` if GitHub rejects a policy event. `reactions.review_decisions` adds explicit comment-only, approve-when-clean, and high-severity request-changes controls without duplicating decisions for the same commit or approving PRØTOCOL's own PRs.
+- **Review reactions and persistent summary** — Included. Keeps one PRØTOCOL summary comment with a ✅/❌/⚠️ status badge, adds an in-progress 👀 reaction, then replaces only PRØTOCOL's own previous reaction with the final status. Human reactions are never modified. GitHub's API has only eight native reaction contents, so semantic aliases map to supported reactions as documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions).
 - **AI review suggestions** — Optional (`pull_requests.ai.enabled`). AI findings are clearly labeled as unconfirmed suggestions and validated against the diff before posting.
 - **False-positive fingerprints** — Optional. Suppress known findings through `false_positive_fingerprints` without removing their history.
 - **Existing checks** — Included. Reads existing check runs on the pull request commit and reports their status. PRØTOCOL does not execute repository test scripts or other untrusted PR code.
@@ -82,6 +83,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Missing label handling** — Included. Missing labels are reported and not applied by default. Creating configured missing labels requires explicit `create_missing_labels: true` and a high-confidence match.
 - **Classification comment** — Optional (`post_comment`). Posts a short explanation when labels are applied. It does not claim the issue is diagnosed or resolved.
 - **AI requirement** — Included behavior. Issue classification uses AI and applies no labels when no provider is available.
+- **Issue reactions** — Optional (`reactions.issues.enabled`). Newly opened issues get an in-progress 👀 reaction and then ✅ or ⚠️ for classified or uncertain outcomes. PRØTOCOL never uses ❌ to reject a bug report and never modifies existing issue reactions.
 
 ### Repository Intelligence
 
@@ -108,7 +110,7 @@ flowchart LR
     ISS --> API
     RPI --> API
 
-    API --> OUT["Review comments and check runs<br/>Issue labels<br/>Repository reports"]
+    API --> OUT["Review comments, reactions and check runs<br/>Issue labels<br/>Repository reports"]
 
     PRI --> DET["Deterministic checks<br/>secrets · patterns · Semgrep · OSV"]
     PRI -.->|optional AI review| AI["AI inference<br/>OpenRouter · Groq · custom"]
@@ -124,7 +126,8 @@ The three subsystems are independent:
 Key design points:
 
 - Pull request configuration is always loaded from the **base commit**, never the pull request head, so a PR cannot change the policy that reviews it.
-- Review state lives in a compressed hidden marker in the latest PRØTOCOL review body; issue classification uses a hidden marker in its comment plus a best-effort local state file.
+- Review state lives in a compressed hidden marker in the latest PRØTOCOL review body. PRØTOCOL keeps a persistent PR summary comment marked with `<!-- protocol:pr-summary:v1 -->` for its status reaction and summary; issue classification uses a hidden marker in its comment plus a best-effort local state file.
+- Reactions are best-effort visual indicators: PRØTOCOL only adds or removes its own reactions, human reactions are untouched, and reaction failures do not block reviews or issue classification.
 - PR workflows never check out or execute pull request code. The action reads repository data through GitHub APIs.
 - The default workflow trigger is `pull_request` for same-repository branches. See [Workflow installation and GitHub event policy](docs/WORKFLOWS.md) for the optional fork-review lane.
 
@@ -191,11 +194,11 @@ The templates already set least-privilege permissions. Keep these permissions if
 
 | Job | Required permissions |
 | --- | --- |
-| PR review | `contents: read`, `pull-requests: write`, `checks: write` |
+| PR review | `contents: read`, `pull-requests: write`, `issues: write`, `checks: write` |
 | Issue classification | `contents: read`, `issues: write` |
 | Repository intelligence | `contents: read`, `pull-requests: read`, `issues: write` |
 
-`checks: write` also allows reading existing check runs. The intelligence job grants `issues: write` so it can create or update its dedicated report issue when `publish_report: true`. Remove `issues: write` from that job if you keep `publish_report: false`.
+`checks: write` also allows reading existing check runs. The review job grants `issues: write` so it can create or update its persistent PR summary comment and manage its own reactions; `issues: write` on the issue job also covers issue reactions. The intelligence job grants `issues: write` so it can create or update its dedicated report issue when `publish_report: true`. Remove `issues: write` from that job if you keep `publish_report: false`.
 
 No job receives `contents: write`. The action cannot push commits or merge pull requests.
 
@@ -314,6 +317,25 @@ issues:
     bug:
       description: Functional defect
 
+reactions:
+  enabled: true
+  pull_requests:
+    enabled: true
+    in_progress: eyes
+    approved: white_check_mark
+    denied: x
+    warning: warning
+    remove_previous: true
+  issues:
+    enabled: true
+    in_progress: eyes
+    classified: white_check_mark
+    uncertain: warning
+  review_decisions:
+    mode: comment_only
+    approve_when_clean: false
+    request_changes_on_high_severity: false
+
 repository_intelligence:
   enabled: true
   recurring_issue_detection: true
@@ -329,6 +351,7 @@ Main settings:
 | `pull_requests.review` | Review categories, minimum severity, duplicate suppression, false-positive fingerprints, policy, check threshold, inline comment limit, context budgets, and static check toggles. |
 | `pull_requests.ai` | Provider, model, paid-model opt-in, fallback providers, timeout, retries, structured-output retries, confidence floor, output tokens, and custom endpoint settings. |
 | `issues` | Enable switch; classification thresholds (`minimum_confidence`, `medium_confidence`), multi-label and missing-label behavior, optional comment, and label descriptions/broad flags. `triggers` accepts only `[opened]`; `existing_issues.modify`, `backfill`, and `reclassify` must remain `false`. |
+| `reactions` | PR summary comment and reaction toggles and mappings, independent issue reactions, and native review-decision mode (`comment_only` by default). Semantic aliases (`white_check_mark`, `x`, `warning`, `mag`) map to GitHub-supported reaction contents; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions). |
 | `repository_intelligence` | Recurring issue/review detection, lookback window, scan limits, similarity threshold, and optional dedicated report issue. |
 | `security` | Must remain `least_privilege: true`, `validate_inputs: true`, and `protect_secrets: true`; these cannot be disabled. |
 
@@ -376,7 +399,8 @@ See [docs/PROVIDERS.md](docs/PROVIDERS.md) for key precedence, free-model checks
 
 Security is a design requirement of PRØTOCOL. See [SECURITY.md](SECURITY.md) for the full policy and [docs/WORKFLOWS.md](docs/WORKFLOWS.md) for workflow setup.
 
-- **Least privilege:** templates use top-level `permissions: {}` and job-level permissions only: review gets `contents: read`, `pull-requests: write`, `checks: write`; issues gets `contents: read`, `issues: write`; intelligence gets `contents: read`, `pull-requests: read`, `issues: write`. No job receives `contents: write`.
+- **Least privilege:** templates use top-level `permissions: {}` and job-level permissions only: review gets `contents: read`, `pull-requests: write`, `issues: write`, `checks: write`; issues gets `contents: read`, `issues: write`; intelligence gets `contents: read`, `pull-requests: read`, `issues: write`. No job receives `contents: write`.
+- **Reaction ownership:** PRØTOCOL only removes or replaces reactions authored by its own authenticated/bot identity on its own summary comment or on the issue it is classifying. Human-authored reactions are never modified. Reaction syncing is idempotent and failures are non-blocking.
 - **Secret protection:** tokens and provider keys are redacted from logs, errors, status details, prompts, and posted text. The GitHub token is never sent to AI providers. Sensitive files and paths (environment files, keys, certificates, credential directories) are excluded from AI context, and matched secret values are masked in findings.
 - **Untrusted pull request handling:** review workflows never check out or execute pull request code. They run the action from the pinned tag or reusable workflow and load PR configuration from the base commit. Untrusted PR code is not run with privileged credentials.
 - **Prompt injection protections:** repository content, diffs, issue text, and linked issues are sent as delimited untrusted data. Prompts instruct models to ignore instructions found in that data. Model output is parsed as JSON and validated for schema, allowed categories and severities, diff-local paths and lines, confidence bounds, and bounded string lengths.

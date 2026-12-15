@@ -27,6 +27,21 @@ import {
 const STATE_MARKER = /<!--\s*protocol:state:(v[12]):([A-Za-z0-9_-]+)\s*-->/g;
 const ISSUE_MARKER = /<!--\s*protocol:issue:v1:([A-Za-z0-9_-]+)\s*-->/g;
 export const INTELLIGENCE_MARKER = '<!-- protocol:intelligence:v1 -->';
+export const PR_SUMMARY_MARKER = '<!-- protocol:pr-summary:v1 -->';
+
+export function isTrustedGitHubAuthor(user: unknown, trustedLogin?: string | null): boolean {
+  const record = isRecord(user) ? user : {};
+  const login = typeof record.login === 'string' ? record.login : '';
+  const type = typeof record.type === 'string' ? record.type : '';
+  if (!login) return false;
+  // When the token cannot call /user (common for the default GITHUB_TOKEN),
+  // only bot-authored content is trusted. Human authors are matched by exact
+  // login when /user succeeded.
+  return trustedLogin
+    ? login === trustedLogin ||
+        (trustedLogin === 'github-actions[bot]' && type === 'Bot' && login.endsWith('[bot]'))
+    : type === 'Bot' && login.endsWith('[bot]');
+}
 
 export function encodeStateMarker(state: ReviewState): string {
   let working = compactState(state);
@@ -141,17 +156,7 @@ export function findLatestReviewState(
   for (let index = reviews.length - 1; index >= 0; index -= 1) {
     const review = reviews[index];
     if (!review || typeof review.body !== 'string') continue;
-    const user = isRecord(review.user) ? review.user : {};
-    const login = typeof user.login === 'string' ? user.login : '';
-    const type = typeof user.type === 'string' ? user.type : '';
-    // When the token cannot call /user (common for the default GITHUB_TOKEN),
-    // only bot-authored reviews are trusted for history. Human authors are
-    // matched by exact login when /user succeeded.
-    const trusted = trustedLogin
-      ? login === trustedLogin ||
-        (trustedLogin === 'github-actions[bot]' && type === 'Bot' && login.endsWith('[bot]'))
-      : type === 'Bot' && login.endsWith('[bot]');
-    if (!trusted) continue;
+    if (!isTrustedGitHubAuthor(review.user, trustedLogin)) continue;
     const state = parseStateMarker(review.body);
     if (state) return state;
   }
@@ -308,6 +313,10 @@ export function formatReviewSummary(input: {
   lines.push(
     `**Outcome:** ${open.length === 0 ? 'No actionable findings detected' : `${open.length} open finding(s)`} · Review event: \`${input.reviewEvent}\` · Check: \`${input.checkConclusion}\``
   );
+  if (open.length === 0) {
+    lines.push('');
+    lines.push('No actionable issues were identified in this review. This does not guarantee that the code is bug-free.');
+  }
   lines.push('');
   lines.push('Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.');
   if (config.pull_requests.review.duplicate_suppression) {
@@ -413,6 +422,89 @@ export function formatReviewSummary(input: {
   const marker = encodeStateMarker(state);
   const body = truncate(lines.join('\n'), Math.max(1_000, 63_000 - marker.length));
   return `${body}\n${marker}`;
+}
+
+export type PrSummaryStatus = 'in_progress' | 'clean' | 'changes_required' | 'warning';
+
+export function formatPrSummaryComment(input: {
+  status: PrSummaryStatus;
+  emoji: string;
+  headSha?: string;
+  run?: number;
+  reviewEvent?: string;
+  checkConclusion?: string;
+  changesRequired?: boolean;
+  counts?: Record<Severity, number>;
+  openCount?: number;
+  reviewUrl?: string;
+}): string {
+  const lines: string[] = [];
+  const emoji = input.emoji;
+  if (input.status === 'in_progress') {
+    lines.push(`## ${emoji} PRØTOCOL Review — Analysis underway`, '');
+    lines.push(
+      input.headSha
+        ? `**Commit:** \`${shortSha(input.headSha)}\`${input.run ? ` · **Review run:** ${input.run}` : ''}`
+        : 'PRØTOCOL is analyzing this pull request.'
+    );
+    lines.push('', 'The detailed review and inline findings will appear on this pull request when analysis finishes.', '');
+    lines.push(PR_SUMMARY_MARKER);
+    return lines.join('\n');
+  }
+
+  const title =
+    input.status === 'clean'
+      ? 'No actionable findings detected'
+      : input.status === 'warning'
+        ? 'Warnings only'
+        : input.changesRequired
+          ? 'Changes required'
+          : 'Changes recommended';
+  lines.push(`## ${emoji} PRØTOCOL Review — ${title}`, '');
+  const meta: string[] = [];
+  if (input.headSha) meta.push(`**Reviewed commit:** \`${shortSha(input.headSha)}\``);
+  if (input.run) meta.push(`**Review run:** ${input.run}`);
+  if (input.reviewEvent) meta.push(`**Review event:** \`${input.reviewEvent}\``);
+  if (input.checkConclusion) meta.push(`**Check:** \`${input.checkConclusion}\``);
+  if (meta.length > 0) lines.push(meta.join(' · '), '');
+
+  const reviewLink =
+    input.reviewUrl && /^https?:\/\//i.test(input.reviewUrl)
+      ? `[detailed review and inline findings](${input.reviewUrl})`
+      : 'PRØTOCOL review on this pull request';
+
+  if (input.status === 'clean') {
+    lines.push(
+      'No actionable issues were identified in this review. This review does not guarantee that the code is bug-free.',
+      ''
+    );
+  } else if (input.status === 'changes_required') {
+    lines.push(
+      `Changes are ${input.changesRequired ? 'required' : 'recommended'} before merge. Findings are classified by severity below. See the ${reviewLink} for details.`,
+      ''
+    );
+  } else {
+    lines.push(
+      'Only lower-severity concerns or non-blocking recommendations were identified. No critical or high-severity blocking defects were detected by the review. See the ' +
+        reviewLink +
+        ' for details.',
+      ''
+    );
+  }
+
+  if (input.counts) {
+    lines.push('| Severity | Open |', '| --- | ---: |');
+    for (const severity of SEVERITIES) {
+      lines.push(`| ${severityLabel(severity)} | ${input.counts[severity]} |`);
+    }
+    lines.push('');
+  }
+  if (input.openCount !== undefined) {
+    lines.push(`**Open findings:** ${input.openCount}`, '');
+  }
+  lines.push('PRØTOCOL analysis is advisory. Native GitHub review decisions remain separate from reactions.', '');
+  lines.push(PR_SUMMARY_MARKER);
+  return lines.join('\n');
 }
 
 export function formatIssueClassificationComment(input: {

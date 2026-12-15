@@ -9,6 +9,10 @@ import {
   findIssueMarker,
   formatIssueClassificationComment
 } from './reporting.js';
+import {
+  reactionSettingEmoji,
+  syncIssueReactions
+} from './reactions.js';
 import type {
   AIStatus,
   GitHubLabel,
@@ -35,6 +39,16 @@ export interface RunIssuesOptions {
   now?: Date;
 }
 
+export interface IssueReactionResult {
+  enabled: boolean;
+  outcome?: 'classified' | 'uncertain';
+  statusEmoji?: string;
+  inProgressReaction?: string;
+  finalReaction?: string;
+  removed?: string[];
+  error?: string;
+}
+
 export interface RunIssuesResult {
   skipped: boolean;
   reason?: string;
@@ -46,6 +60,7 @@ export interface RunIssuesResult {
   commentPosted: boolean;
   aiStatus?: AIStatus;
   marker?: IssueMarker;
+  reactions?: IssueReactionResult;
 }
 
 interface IssuesState {
@@ -231,6 +246,64 @@ export async function runIssueIntelligence(options: RunIssuesOptions): Promise<R
     return { ...baseResult, reason: `Issue #${issueNumber} already has a PRØTOCOL classification.` };
   }
 
+  const reactionsEnabled = config.reactions.enabled && config.reactions.issues.enabled;
+  const reactionResult: IssueReactionResult = { enabled: reactionsEnabled };
+  const reactionIdentities: Array<string | null | undefined> = [];
+  if (reactionsEnabled) {
+    const trustedLogin = await client.getAuthenticatedLogin();
+    reactionIdentities.push(trustedLogin, 'github-actions[bot]');
+    try {
+      const sync = await syncIssueReactions({
+        client,
+        owner,
+        repo,
+        issueNumber,
+        desiredSetting: config.reactions.issues.in_progress,
+        removePrevious: true,
+        identities: reactionIdentities,
+        logger
+      });
+      reactionResult.inProgressReaction = sync.applied;
+      if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+      if (sync.errors.length > 0) reactionResult.error = sync.errors.join('; ');
+    } catch (error) {
+      reactionResult.error = errorMessage(error);
+      logger.warn(`Could not apply in-progress reaction to issue #${issueNumber}: ${errorMessage(error)}. Classification will continue.`);
+    }
+  }
+
+  const applyFinalIssueReaction = async (outcome: 'classified' | 'uncertain'): Promise<void> => {
+    if (!reactionsEnabled) return;
+    const setting =
+      outcome === 'classified' ? config.reactions.issues.classified : config.reactions.issues.uncertain;
+    reactionResult.outcome = outcome;
+    reactionResult.statusEmoji = reactionSettingEmoji(setting);
+    try {
+      const sync = await syncIssueReactions({
+        client,
+        owner,
+        repo,
+        issueNumber,
+        desiredSetting: setting,
+        removePrevious: true,
+        identities: reactionIdentities,
+        logger
+      });
+      reactionResult.finalReaction = sync.applied;
+      if (sync.removed.length > 0) reactionResult.removed = sync.removed;
+      if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+      if (sync.errors.length > 0) {
+        const combined = sync.errors.join('; ');
+        reactionResult.error = reactionResult.error ? `${reactionResult.error}; ${combined}` : combined;
+      }
+    } catch (error) {
+      reactionResult.error = reactionResult.error
+        ? `${reactionResult.error}; ${errorMessage(error)}`
+        : errorMessage(error);
+      logger.warn(`Could not apply final reaction to issue #${issueNumber}: ${errorMessage(error)}. Classification was still processed.`);
+    }
+  };
+
   const repoLabels = await client.listLabels(owner, repo);
   const existingByLower = new Map(repoLabels.map((label) => [label.name.toLowerCase(), label]));
 
@@ -247,11 +320,13 @@ export async function runIssueIntelligence(options: RunIssuesOptions): Promise<R
 
   if (!classification.result) {
     logger.warn(`Issue #${issueNumber} was not classified because AI review was unavailable. No labels were guessed.`);
+    await applyFinalIssueReaction('uncertain');
     return {
       ...baseResult,
       skipped: false,
       reason: 'AI classification was unavailable. No labels were applied.',
-      aiStatus: classification.status
+      aiStatus: classification.status,
+      ...(reactionsEnabled ? { reactions: reactionResult } : {})
     };
   }
 
@@ -331,6 +406,7 @@ export async function runIssueIntelligence(options: RunIssuesOptions): Promise<R
     logger.warn(`Could not persist local classification state: ${errorMessage(error)}`);
   }
 
+  await applyFinalIssueReaction(selectedNames.length > 0 ? 'classified' : 'uncertain');
   logger.info(
     `Issue #${issueNumber}: classified labels [${selectedNames.join(', ') || 'none'}], added [${added.join(', ') || 'none'}].`
   );
@@ -343,6 +419,7 @@ export async function runIssueIntelligence(options: RunIssuesOptions): Promise<R
     labelsCreated: created,
     commentPosted,
     aiStatus: classification.status,
-    marker
+    marker,
+    ...(reactionsEnabled ? { reactions: reactionResult } : {})
   };
 }

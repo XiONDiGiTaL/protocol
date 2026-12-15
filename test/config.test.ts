@@ -56,6 +56,28 @@ issues:
     bug:
       description: Functional defect
 
+reactions:
+  enabled: true
+
+  pull_requests:
+    enabled: true
+    in_progress: eyes
+    approved: white_check_mark
+    denied: x
+    warning: warning
+    remove_previous: true
+
+  issues:
+    enabled: true
+    in_progress: eyes
+    classified: white_check_mark
+    uncertain: warning
+
+  review_decisions:
+    mode: comment_only
+    approve_when_clean: false
+    request_changes_on_high_severity: false
+
 repository_intelligence:
   enabled: true
   recurring_issue_detection: true
@@ -78,6 +100,20 @@ test('empty configuration returns safe defaults', () => {
   assert.equal(config.issues.classification.create_missing_labels, false);
   assert.equal(config.issues.existing_issues.modify, false);
   assert.equal(config.repository_intelligence.publish_report, false);
+  assert.equal(config.reactions.enabled, true);
+  assert.equal(config.reactions.pull_requests.enabled, true);
+  assert.equal(config.reactions.pull_requests.in_progress, 'eyes');
+  assert.equal(config.reactions.pull_requests.approved, 'white_check_mark');
+  assert.equal(config.reactions.pull_requests.denied, 'x');
+  assert.equal(config.reactions.pull_requests.warning, 'warning');
+  assert.equal(config.reactions.pull_requests.remove_previous, true);
+  assert.equal(config.reactions.issues.enabled, true);
+  assert.equal(config.reactions.issues.in_progress, 'eyes');
+  assert.equal(config.reactions.issues.classified, 'white_check_mark');
+  assert.equal(config.reactions.issues.uncertain, 'warning');
+  assert.equal(config.reactions.review_decisions.mode, 'comment_only');
+  assert.equal(config.reactions.review_decisions.approve_when_clean, false);
+  assert.equal(config.reactions.review_decisions.request_changes_on_high_severity, false);
 });
 
 test('the documented sample configuration validates', () => {
@@ -119,6 +155,44 @@ test('invalid configuration values produce clear paths', () => {
     () => parseConfigText('issues:\n  classification:\n    minimum_confidence: 0.5\n    medium_confidence: 0.9\n'),
     /medium_confidence/
   );
+});
+
+test('reaction settings accept GitHub contents and documented aliases, and reject invalid values', () => {
+  const config = parseConfigText(`reactions:
+  enabled: true
+  pull_requests:
+    enabled: false
+    in_progress: eyes
+    approved: rocket
+    denied: "-1"
+    warning: confused
+    remove_previous: false
+  issues:
+    enabled: false
+    in_progress: mag
+    classified: hooray
+    uncertain: heart
+  review_decisions:
+    mode: comment_only
+    approve_when_clean: false
+    request_changes_on_high_severity: false
+`);
+  assert.equal(config.reactions.pull_requests.enabled, false);
+  assert.equal(config.reactions.pull_requests.approved, 'rocket');
+  assert.equal(config.reactions.pull_requests.denied, '-1');
+  assert.equal(config.reactions.pull_requests.remove_previous, false);
+  assert.equal(config.reactions.issues.in_progress, 'mag');
+  assert.equal(config.reactions.issues.classified, 'hooray');
+  assert.equal(config.reactions.issues.uncertain, 'heart');
+  assert.throws(
+    () => parseConfigText('reactions:\n  pull_requests:\n    approved: thumbsup\n'),
+    /reactions\.pull_requests\.approved/
+  );
+  assert.throws(
+    () => parseConfigText('reactions:\n  review_decisions:\n    mode: auto_approve\n'),
+    /reactions\.review_decisions\.mode/
+  );
+  assert.throws(() => parseConfigText('reactions:\n  unknown: true\n'), /unknown configuration key/);
 });
 
 test('custom endpoints require https except for localhost', () => {

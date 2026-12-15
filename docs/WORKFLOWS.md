@@ -91,11 +91,11 @@ If your policy combines several events for the same workflow file, list every ev
 
 | Job | Permissions |
 | --- | --- |
-| Review | `contents: read`, `pull-requests: write`, `checks: write` |
+| Review | `contents: read`, `pull-requests: write`, `issues: write`, `checks: write` |
 | Issues | `contents: read`, `issues: write` |
 | Intelligence | `contents: read`, `pull-requests: read`, `issues: write` (remove `issues: write` when `publish_report: false`) |
 
-`checks: write` also allows reading existing check runs, which PRØTOCOL uses for the review summary. The token never gets `contents: write`, so the action cannot push code.
+`issues: write` lets the review job create or update its persistent PR summary comment and manage PRØTOCOL's own reactions on that comment and on newly opened issues. `checks: write` also allows reading existing check runs, which PRØTOCOL uses for the review summary. The token never gets `contents: write`, so the action cannot push code. Removing `issues: write` from the review job disables summary comments and PR reactions, but reaction failures are non-blocking.
 
 ## Action references
 

@@ -209,6 +209,12 @@ export interface CreatedReview {
   state?: string;
 }
 
+export interface GitHubReaction {
+  id: number;
+  content: string;
+  user?: { login?: string; type?: string } | null;
+}
+
 export interface LinkedIssue {
   number: number;
   title: string;

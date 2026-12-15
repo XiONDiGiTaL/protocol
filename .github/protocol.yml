@@ -74,6 +74,28 @@ issues:
     documentation:
       description: Documentation issue
 
+reactions:
+  enabled: true
+
+  pull_requests:
+    enabled: true
+    in_progress: eyes
+    approved: white_check_mark
+    denied: x
+    warning: warning
+    remove_previous: true
+
+  issues:
+    enabled: true
+    in_progress: eyes
+    classified: white_check_mark
+    uncertain: warning
+
+  review_decisions:
+    mode: comment_only
+    approve_when_clean: false
+    request_changes_on_high_severity: false
+
 repository_intelligence:
   enabled: true
   recurring_issue_detection: true

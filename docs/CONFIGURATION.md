@@ -106,6 +106,25 @@ issues:
       description: Documentation issue
       broad: true
 
+reactions:
+  enabled: true
+  pull_requests:
+    enabled: true
+    in_progress: eyes
+    approved: white_check_mark
+    denied: x
+    warning: warning
+    remove_previous: true
+  issues:
+    enabled: true
+    in_progress: eyes
+    classified: white_check_mark
+    uncertain: warning
+  review_decisions:
+    mode: comment_only              # comment_only | approve_when_clean | request_changes
+    approve_when_clean: false
+    request_changes_on_high_severity: false
+
 repository_intelligence:
   enabled: true
   recurring_issue_detection: true
@@ -209,6 +228,74 @@ See [PROVIDERS.md](PROVIDERS.md) for provider setup, free-model rules, and failu
 - `broad: true` labels (default: `bug`, `enhancement`, `security`, `performance`, `documentation`, `configuration`, `compatibility`, `question`) are used for medium-confidence fallback and deprecated behind specific labels at equal-high scores.
 - A configured label that does not exist in the repository is only created when `create_missing_labels: true` and it was selected at high confidence.
 - Existing repository labels are eligible even when they are not listed in `issues.labels`. Suggestions that match neither an existing label nor a configured label are reported as missing and not applied.
+
+## `reactions`
+
+Reactions are visual status indicators. They do not replace the detailed review, inline findings, check run, or native GitHub review decision.
+
+### Reaction conventions and GitHub support
+
+GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`. It has no native checkmark, X, warning, or magnifying-glass reaction. PRØTOCOL accepts both GitHub reaction contents and the semantic aliases below in configuration. Invalid values fail validation before any write. An alias resolves to the closest supported GitHub reaction, and its exact emoji is shown in the PR summary comment title.
+
+| Convention | Config alias | Native GitHub content | Summary badge |
+| --- | --- | --- | --- |
+| ✅ Approved / successful | `white_check_mark` | `rocket` | ✅ |
+| ❌ Denied / changes required | `x` | `confused` | ❌ |
+| ⚠️ Warning / attention required | `warning` | `confused` | ⚠️ |
+| 👀 Review in progress | `eyes` | `eyes` | 👀 |
+| 🚀 Successfully completed | `rocket` | `rocket` | 🚀 |
+| 🔍 Analysis underway | `mag` | `eyes` | 🔍 |
+
+If you use the literal `-1` content, quote it in YAML as `'-1'`, because unquoted `-1` is parsed as a number. Do not use `+1` or `-1` as substitutes for the checkmark/X conventions; the defaults use `white_check_mark` and `x`.
+
+### Pull request reactions
+
+- At review start, PRØTOCOL creates or reuses one summary comment marked with `<!-- protocol:pr-summary:v1 -->` and applies the `in_progress` reaction to it.
+- Clean reviews (zero open findings) use `approved` and say that no actionable issues were identified without claiming the code is bug-free.
+- Findings requiring changes (open critical/high severity) use `denied` and include a severity table and a link to the detailed review and inline findings.
+- Warning-only reviews (only medium/low open findings) use `warning` and distinguish warnings from blocking defects.
+- When `remove_previous: true`, the final reaction replaces PRØTOCOL's own earlier in-progress/status reactions on the summary comment. Only reactions authored by PRØTOCOL's authenticated identity or bot identity are removed; reactions from human users are never modified.
+- On a new commit, the same summary comment is updated and the reaction is refreshed. Repeated execution is idempotent: existing matching reactions are not duplicated, and the same commit is skipped unless `force` is used.
+- Reaction and summary-comment failures are logged and do not prevent the review, inline comments, or check run from completing. The review summary comment requires `issues: write` in the review workflow.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Master switch for PR and issue reactions. When false, no reaction API calls are made. |
+| `pull_requests.enabled` | `true` | Independent toggle for pull request summary comments and reactions. |
+| `pull_requests.in_progress` | `eyes` | Reaction applied when analysis starts. |
+| `pull_requests.approved` | `white_check_mark` | Reaction setting for a clean review. |
+| `pull_requests.denied` | `x` | Reaction setting for changes required. |
+| `pull_requests.warning` | `warning` | Reaction setting for warning-only reviews. |
+| `pull_requests.remove_previous` | `true` | Remove PRØTOCOL's own previous status reactions before applying the final reaction. |
+
+### Issue reactions
+
+Issue reactions apply only to newly opened issues and are independent of PR reactions.
+
+- `in_progress` is applied when analysis starts.
+- `classified` is applied when classification succeeds.
+- `uncertain` is applied when classification is unavailable or uncertain. PRØTOCOL never uses a negative vote or ❌ to reject a user's bug report.
+- Existing issue reactions are never modified, and PRØTOCOL does not backfill reactions on existing issues. Reactions authored by humans are never removed.
+- Reaction failures do not block label classification or the classification comment.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `issues.enabled` | `true` | Independent toggle for issue reactions. |
+| `issues.in_progress` | `eyes` | Reaction applied when issue analysis starts. |
+| `issues.classified` | `white_check_mark` | Reaction setting when classification succeeds. |
+| `issues.uncertain` | `warning` | Reaction setting when classification is uncertain or unavailable. |
+
+### Review decisions
+
+Native GitHub review decisions are separate from reactions. PRØTOCOL can submit `COMMENT`, `APPROVE`, or `REQUEST_CHANGES` according to policy. The default is comment-only and does not approve or request changes unless you explicitly enable a policy.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `review_decisions.mode` | `comment_only` | `comment_only` submits `COMMENT`; `approve_when_clean` submits `APPROVE` when no findings remain open; `request_changes` submits `REQUEST_CHANGES` when an open current-commit finding meets `pull_requests.review.request_changes_on`. |
+| `review_decisions.approve_when_clean` | `false` | When true, enables approval when the review is clean. |
+| `review_decisions.request_changes_on_high_severity` | `false` | When true, enables `REQUEST_CHANGES` for open critical/high-severity findings. |
+
+The legacy `pull_requests.review.policy` remains supported, and explicit new review-decision settings combine with it. PRØTOCOL never approves its own pull requests (including when the PR author matches its authenticated login or bot identity), and it does not issue a duplicate `APPROVE` or `REQUEST_CHANGES` review for the same commit when an existing trusted decision is present; that review falls back to `COMMENT`. If GitHub rejects `APPROVE` or `REQUEST_CHANGES`, PRØTOCOL falls back to `COMMENT`.
 
 ## `repository_intelligence`
 
