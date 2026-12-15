@@ -6,6 +6,13 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Added
 
+- **Free AI inference engine** (`src/ai/provider.ts`, `src/ai/intelligence.ts`, `src/config.ts`)
+  - Central `AIProviderManager` routes PR review, inline finding explanations, issue classification, and repository intelligence insights through one provider interface.
+  - OpenRouter is the primary provider with `openrouter/free`, free-model discovery, and explicit free model checks; Groq is the secondary provider with explicit known free-tier candidates; custom OpenAI-compatible endpoints require an explicit model and confirmation that remote endpoints are free.
+  - Free-only enforcement is mandatory: `free_only: false` and `allow_paid_models: true` are rejected, paid or unverified models fail closed, and provider selection can never move to a paid model.
+  - Added provider priority, provider-specific models and settings, per-operation settings (`review`, `issues`, `intelligence`), fallback behavior, bounded retries with exponential backoff, Retry-After support, timeouts, prompt context limits, max concurrency, per-run provider health, validated result caching, and secret-safe status reporting.
+  - Repository intelligence adds optional, clearly labeled unconfirmed AI insights; deterministic report sections and review checks continue when AI is unavailable.
+  - Added mocked tests for provider success and fallback, rate limits, invalid/missing keys, unavailable/paid models, timeouts, malformed output, free-only enforcement, secret redaction, concurrency, caching, custom endpoint confirmation, config validation, and intelligence AI availability.
 - **Pull request reaction lifecycle and persistent summary comment** (`src/reactions.ts`, `src/review.ts`, `src/github.ts`)
   - Creates or identifies one PRØTOCOL summary comment marked with `<!-- protocol:pr-summary:v1 -->`, adds an in-progress 👀 reaction, and updates the same comment across commits.
   - Clean reviews get a ✅ summary badge and completion reaction; changes-required reviews get ❌ with a severity table and link to the detailed review; warning-only reviews get ⚠️ and clearly distinguish non-blocking warnings.
@@ -25,8 +32,8 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Verification
 
-- `npm run check`: typecheck, build, and 69/69 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior.
-- Not live-verified: real GitHub reaction and summary-comment behavior against github.com. Local fake GitHub tests validate the request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges.
+- `npm run check`: typecheck, build, and 78/78 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior, plus mocked AI provider tests for free-only model selection, fallback, rate limits, invalid/missing keys, unavailable/paid models, timeouts, malformed output, secret redaction, provider health, caching, concurrency, per-operation settings, config validation, and intelligence AI availability.
+- Not live-verified: real GitHub reaction and summary-comment behavior against github.com, and live inference against OpenRouter or Groq because no provider key was available. Local fake GitHub and fake OpenAI-compatible provider servers validate the request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges. Free provider quotas, model availability, and account policies remain provider-controlled.
 
 ## [1.0.0] - 2026-12-15
 

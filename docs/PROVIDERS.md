@@ -1,135 +1,224 @@
-# AI Providers
+# Free AI Providers
 
-PRØTOCOL uses OpenAI-compatible chat completions for optional AI review and for issue classification. It never requires AI: deterministic checks, review posting, history, and check runs continue when no key is configured, a provider is down, or a rate limit is reached.
+PRØTOCOL performs AI-assisted review, issue classification, and repository intelligence only through its central free AI provider manager. It runs entirely inside GitHub Actions. There is no VPS, persistent service, credit system, local model requirement, or GitHub Models dependency.
+
+AI is optional for PR review and repository intelligence, and required for issue classification. Deterministic checks, labels safety guards, review posting, history, and check runs continue when no key is configured, a provider is down, or a rate limit is reached.
 
 ## Supported providers
 
-| Provider | Default base URL | Key environment variable | `model: auto` behavior |
+| Provider | Default base URL | Key environment variable | Free model behavior |
 | --- | --- | --- | --- |
-| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | Fetches `/models`, keeps only models with zero prompt and completion pricing or a `:free` suffix, and selects the best-scored free model. |
-| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | Fetches `/models` and selects the first available known free-tier candidate. |
-| `custom` | `pull_requests.ai.base_url` (required) | `pull_requests.ai.api_key_env`, default `PROTOCOL_AI_API_KEY` | Not available: an explicit model is required so PRØTOCOL cannot silently choose a paid model. |
+| `openrouter` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` | `openrouter/free` uses the free model router directly. `auto` lists `/models` and keeps only zero-price or `:free` models. Explicit `:free` IDs are accepted. Explicit other IDs are verified as free or blocked. |
+| `groq` | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `auto` lists `/models` and selects the first available known free-tier candidate. Explicit models must be in the known free-tier candidate list and be available. |
+| `custom` | `pull_requests.ai.base_url` (required) | `pull_requests.ai.providers.custom.api_key_env` or `api_key_env`, default `PROTOCOL_AI_API_KEY` | No auto selection. Requires an explicit model. Remote endpoints require `free_confirmed: true`. |
 
-`fallback` defaults to `[groq]`, so with default configuration PRØTOCOL tries OpenRouter first and then Groq. Set `fallback: []` to disable fallback. The primary provider is removed from the fallback list automatically.
-
-## Key resolution
-
-For a provider, the key is read in this order:
-
-1. That provider's environment variable (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the configured `api_key_env` for `custom`).
-2. The action's `ai_api_key` input, **only for the primary provider** and only when the provider-specific environment variable is unset.
-
-Fallback providers never receive the primary provider's `ai_api_key` input; give each fallback its own environment variable if you want it to run.
-
-Examples:
+Default provider order is OpenRouter first, then Groq. You can configure `priority` explicitly and give each provider its own model and settings:
 
 ```yaml
-# .github/workflows/protocol.yml (excerpt)
+pull_requests:
+  ai:
+    enabled: true
+    free_only: true
+    priority: [openrouter, groq]
+    providers:
+      openrouter:
+        enabled: true
+        model: openrouter/free
+      groq:
+        enabled: true
+        model: auto
+```
+
+The first enabled provider is primary. `fallback` remains supported for older configurations: when `priority` is omitted, PRØTOCOL uses `[provider, ...fallback]`. `fallback_behavior: next_provider` (default) tries the next eligible provider after a failure; `fallback_behavior: fail` stops after the first failed provider.
+
+## Get free API keys
+
+Free provider quotas and model availability are controlled by the providers, not by PRØTOCOL.
+
+### OpenRouter
+
+1. Create an account at [openrouter.ai](https://openrouter.ai/).
+2. Create a key at [openrouter.ai/keys](https://openrouter.ai/keys).
+3. Use free models and the free router. Do not add credits or enable paid usage for PRØTOCOL.
+4. Free model availability and daily request limits are set by OpenRouter. See the [free model router documentation](https://openrouter.ai/docs/guides/routing/routers/free-router) and the [OpenRouter FAQ](https://openrouter.ai/docs/faq).
+
+### Groq
+
+1. Create an account at [console.groq.com](https://console.groq.com/).
+2. Create a key at [console.groq.com/keys](https://console.groq.com/keys).
+3. Use a model on Groq's free tier. Free-tier eligibility and limits depend on your Groq account and can change.
+4. See the [Groq documentation](https://console.groq.com/docs) for current rate limits and model availability.
+
+Never commit keys. Never put keys directly in workflow YAML or `.github/protocol.yml`.
+
+## Add keys to GitHub Actions secrets
+
+Use repository or organization secrets:
+
+1. Open the repository on GitHub.
+2. Go to **Settings → Secrets and variables → Actions → New repository secret**.
+3. Add `OPENROUTER_API_KEY` and/or `GROQ_API_KEY` with a free provider key.
+4. For organization secrets, define them under the organization's **Settings → Secrets and variables → Actions** and grant repository access.
+5. The templates already pass these secrets to the action:
+
+```yaml
 - uses: XiONDiGiTaL/protocol@v1
   with:
     github_token: ${{ github.token }}
     mode: review
-    ai_api_key: ${{ secrets.AI_API_KEY }}   # applies to the primary provider
+    ai_api_key: ${{ secrets.AI_API_KEY }}   # applies to the first provider only
   env:
     OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
     PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
 ```
 
-Never commit API keys. Never put keys directly in workflow YAML or `protocol.yml`.
+Key resolution for each provider:
 
-## Free-model policy
+1. The provider-specific environment variable (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the configured `api_key_env`).
+2. For the first provider only, the action's `ai_api_key` input when its environment variable is unset.
 
-Default configuration:
+Fallback providers never borrow another provider's key. Give each provider its own secret if you want it to run.
+
+Fork pull request runs do not receive repository secrets. The default templates skip automatic fork reviews; maintainers can review fork PRs manually with `workflow_dispatch`, or use the documented fork lane with an explicit Actions event policy. See [WORKFLOWS.md](WORKFLOWS.md).
+
+## Free-model selection rules
+
+Free-only enforcement is mandatory. `free_only` must be `true`, and `allow_paid_models: true` is rejected at configuration validation. PRØTOCOL never automatically selects, upgrades to, or falls back to a paid model, and never assumes an endpoint is free just because it is OpenAI-compatible.
+
+- **OpenRouter `openrouter/free`**: sent as the model ID. This is OpenRouter's free model router; it selects among free models that support the request. PRØTOCOL does not send a paid fallback model list.
+- **OpenRouter `auto`**: fetches `/models`, keeps only models with zero prompt and completion pricing or a `:free` suffix, and selects a scored free model. If no free model exists, it reports `no_free_model` and does not send a chat request. If the model list cannot be retrieved, it reports `error`.
+- **OpenRouter explicit `:free` ID**: accepted as a free variant. The provider controls whether that variant remains available.
+- **OpenRouter explicit other ID**: fetches `/models`. If the model is free, it is used. If paid, it reports `paid_model_blocked`. If absent, it reports `model_unavailable`. If the model list cannot be retrieved, it fails closed with `paid_model_blocked`.
+- **Groq `auto`**: fetches `/models` and chooses the first available model from the built-in known free-tier list: `llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `deepseek-r1-distill-llama-70b`, `gemma2-9b-it`, and `mixtral-8x7b-32768`. Groq does not expose pricing metadata through its OpenAI-compatible API, so PRØTOCOL only accepts this known list.
+- **Groq explicit model**: must be in the known free-tier list and present in `/models`. Unknown or unavailable models fail closed with `paid_model_blocked` or `model_unavailable`.
+- **Custom endpoint**: no automatic model selection. Remote endpoints require `providers.custom.free_confirmed: true`; localhost endpoints are allowed for local testing. Unconfirmed remote endpoints fail closed with `unverified_model_blocked`. Only set `free_confirmed: true` for an endpoint you know provides free inference; PRØTOCOL cannot verify its pricing.
+
+## Quotas, rate limits, and availability
+
+PRØTOCOL does not buy credits, upgrade accounts, enable billing, bypass rate limits, rotate keys to evade quotas, or promise a fixed number of free reviews. Free providers may change model availability, pricing, context limits, rate limits, and usage policies at any time. PRØTOCOL re-checks provider model lists where required on each request and never assumes a model remains free or available indefinitely.
+
+When a provider reports HTTP 429, PRØTOCOL:
+
+- honors `Retry-After` only when it is within `max_retry_delay_ms` and retries remain;
+- otherwise reports `rate_limited` and moves to the next eligible provider (or stops in `fallback_behavior: fail`);
+- never retries indefinitely and never attempts a paid model or limit bypass.
+
+HTTP 401/403 responses are reported as authentication/configuration failures. PRØTOCOL still tries the next configured provider.
+
+## Per-operation settings
+
+The shared AI block configures `review`, `issues`, and `intelligence` operations, each with its own settings:
 
 ```yaml
 pull_requests:
   ai:
     enabled: true
-    provider: openrouter
-    model: auto
-    allow_paid_models: false
-    fallback: [groq]
+    priority: [openrouter, groq]
+    providers:
+      openrouter:
+        model: openrouter/free
+      groq:
+        model: auto
+    timeout_ms: 45000
+    max_retries: 2
+    max_retry_delay_ms: 5000
+    structured_retries: 1
+    max_output_tokens: 4000
+    max_context_chars: 60000
+    max_concurrency: 2
+    cache:
+      enabled: true
+      ttl_ms: 300000
+      max_entries: 50
+    operations:
+      review:
+        enabled: true
+      issues:
+        enabled: true
+        model: auto
+      intelligence:
+        enabled: true
+        max_output_tokens: 2500
 ```
 
-Rules enforced in code:
+Each operation can set `enabled`, `model`, `timeout_ms`, `max_retries`, `max_retry_delay_ms`, `structured_retries`, `max_output_tokens`, and `max_context_chars`. An operation `model` overrides the primary provider model for that operation only. Disabling an operation leaves deterministic review, issue safety checks, and deterministic repository intelligence working.
 
-- **OpenRouter `model: auto`**: only zero-price models are eligible. If OpenRouter lists no free model, PRØTOCOL reports `no_free_model` and does not select a paid one.
-- **OpenRouter explicit `:free` model**: accepted as free without listing models.
-- **OpenRouter explicit other model**: PRØTOCOL fetches `/models`. If the model is found and free, it is used. If it is paid, PRØTOCOL reports `paid_model_blocked` unless `allow_paid_models: true`. If the list cannot be fetched and the model is not `:free`, PRØTOCOL also blocks it unless `allow_paid_models: true`. If the model is absent from the list, it is blocked.
-- **Groq `model: auto`**: chooses only from the built-in free-tier candidate list (`llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `deepseek-r1-distill-llama-70b`, `gemma2-9b-it`, `mixtral-8x7b-32768`) that appears in `/models`. Groq's free-tier eligibility depends on the account plan; PRØTOCOL cannot verify billing status. If you set an explicit Groq model, confirm it is free on your account.
-- **Custom**: PRØTOCOL cannot know your endpoint's pricing. It never picks a model automatically; an explicit model is required. Only point it at endpoints you control or trust to be free.
+All AI-assisted operations use the manager:
 
-`allow_paid_models: true` is an explicit opt-in. PRØTOCOL never turns it on by itself. With it enabled you are responsible for provider charges, quotas, and account policies.
+- **PR review**: returns validated findings; inline finding explanations come from the same validated review response, with no extra paid or duplicate request.
+- **Issue classification**: returns label suggestions; PRØTOCOL applies labels with deterministic confidence and existing-label rules.
+- **Repository intelligence**: produces optional advisory insights for the report. Deterministic report sections remain complete when AI is unavailable.
 
-### Provider limits are not PRØTOCOL limits
-
-PRØTOCOL does not buy credits, bypass rate limits, rotate keys to evade quotas, or promise a fixed number of free reviews. Free providers may change model availability, pricing, rate limits, context limits, and usage policies at any time. When a provider rejects or limits a request, PRØTOCOL reports that status in the review summary and continues with deterministic checks and other providers. Provider-imposed restrictions are shown with the provider name and cause (`provider` or `configuration`) so they are not mistaken for PRØTOCOL defects.
-
-## Retries, timeouts, and fallback
+## Retries, timeouts, health, caching, and concurrency
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `timeout_ms` | `45000` | Each chat request is aborted after this limit. Model list requests are capped at 15 seconds. |
-| `max_retries` | `2` | Each chat request has up to `max_retries + 1` attempts for HTTP 5xx, network errors, timeouts, and HTTP 429 when the provider gives a Retry-After within `max_retry_delay_ms`. |
-| `max_retry_delay_ms` | `5000` | Maximum Retry-After wait PRØTOCOL will honor. A longer Retry-After is reported as `rate_limited` and PRØTOCOL moves to the next provider. Plain 429 responses with no Retry-After are also reported as `rate_limited` without retry. Backoff for 5xx/network/timeout is 500 ms, 1000 ms, ... capped at `max_retry_delay_ms`. |
-| `structured_retries` | `1` | If the model returns non-JSON or JSON that fails schema validation, the same provider is asked once more with the validation error. After retries, PRØTOCOL moves to the fallback provider. |
+| `max_retries` | `2` | Each chat request has up to `max_retries + 1` attempts for HTTP 5xx, network errors, timeouts, and HTTP 429 when Retry-After is within `max_retry_delay_ms` (or absent). |
+| `max_retry_delay_ms` | `5000` | Maximum Retry-After wait and exponential-backoff cap. Backoff for 5xx/network/timeout and 429 without Retry-After is 500 ms, 1000 ms, ... capped at this value. |
+| `structured_retries` | `1` | If the model returns non-JSON or JSON that fails schema validation, the same provider is asked again with the validation error. After retries, PRØTOCOL moves to the next provider. |
+| `max_context_chars` | `60000` | Hard cap on the user/context prompt. Longer prompts are truncated with a visible marker. Review context budgets still apply first. |
+| `max_concurrency` | `2` | Maximum in-flight provider HTTP requests for the run. |
+| `cache.enabled` | `true` | Reuse validated results for identical requests in the same workflow run. |
+| `cache.ttl_ms` | `300000` | Cache lifetime. |
+| `cache.max_entries` | `50` | Maximum cached results. |
 
-HTTP 401/403 responses are reported as authentication/configuration failures. PRØTOCOL still tries the next configured provider.
+Provider health is tracked in memory for the current workflow run. If a provider fails, later AI calls in that run skip it and report `not_attempted` with the earlier failure. The action creates one manager per run and shares it across the operation.
+
+## What happens when every provider is unavailable
+
+PRØTOCOL continues deterministic work and reports that free AI inference was unavailable:
+
+- **PR review**: secret scanning, pattern scanning, Semgrep (when available), OSV dependency checks, existing checks, review summary, inline comments, check run, and reactions still run. The review summary shows the AI status and each provider outcome. Findings that needed a complete AI analysis are not falsely marked resolved.
+- **Issue classification**: no labels are guessed. The issue is left unchanged except for optional uncertain status reaction handling, and the result reports AI unavailable.
+- **Repository intelligence**: deterministic patterns, findings, regressions, and report publishing still run. The report notes that AI insights were unavailable and includes provider attempt outcomes.
+
+The overall status lists every provider attempt with `success`, `missing_api_key`, `paid_model_blocked`, `unverified_model_blocked`, `model_unavailable`, `no_free_model`, `rate_limited`, `timeout`, `invalid_response`, `not_attempted`, or `error`. Each status has a cause:
+
+- `provider`: rate limit, outage, timeout, unavailable model, or model availability.
+- `configuration`: missing key, blocked paid/unverified model, invalid endpoint, or missing explicit model.
+- `protocol`: PRØTOCOL's output validation rejected the response.
 
 ## Output validation
 
 All AI output is parsed as JSON and validated in code before use:
 
-- **PR review**: must be an object with a `findings` array (and optional `summary`). Each finding requires a known category, a valid severity (`low`, `medium`, `high`, `critical`), a repository-relative file path present in the PR diff, a line number within the diff, a confidence from 0 to 1, description, technical explanation, consequences, and recommendation. Optional `suggested_patch` and `line_end` are length-checked. Findings on sensitive files, outside the diff, below `minimum_confidence`, or outside configured `categories` are dropped. The validator rejects more than 100 findings; after filtering by category, severity, confidence, and diff membership, PRØTOCOL keeps at most 60 AI findings per review.
-- **Issue classification**: must be an object with a `labels` array of `{ "name": string, "confidence": 0-1 }` (and optional `component` and `summary`). Label names are limited in count and length; only existing repository labels or configured labels can be applied.
-- AI never receives permission to write labels directly: the model returns suggestions, and PRØTOCOL applies the deterministic selection rules in [CONFIGURATION.md](CONFIGURATION.md).
-- AI never produces review events or check conclusions directly. Policies are computed in code from reconciled findings.
+- **PR review**: requires an object with a `findings` array and `summary`. The raw response may contain at most 100 findings. Each finding requires a known category and severity, a repository-relative path present in the PR diff, a valid diff line, confidence from 0 to 1, description, explanation, consequences, and recommendation. Optional patch/end-line fields are length-checked. Findings on sensitive files, outside the diff, below confidence, outside configured categories, or with paths outside the diff are dropped. PRØTOCOL keeps at most 60 AI findings per review after category, severity, confidence, and diff filtering.
+- **Issue classification**: requires a `labels` array of `{ "name": string, "confidence": 0-1, "reason": string }` plus optional bounded `component` and `summary`. Only existing or configured labels can be applied.
+- **Repository intelligence**: requires a bounded `summary` (1,500 characters), up to five priorities, and up to five recommendations. Items are length-checked and sanitized. AI insights are advisory, never confirmed root causes.
 
-Suggested patches are displayed for humans to apply. PRØTOCOL never commits them.
+AI never writes labels, review events, or check conclusions directly. Those are computed in code. Suggested patches are displayed for humans to apply and are never committed.
+
+## Adding another compatible provider
+
+PRØTOCOL's review, issue classification, and repository intelligence code only calls `AIProviderManager`. To add another OpenAI-compatible free provider:
+
+1. Add a provider adapter in `src/ai/provider.ts` that implements `ProviderAdapter` (`defaultBaseUrl`, `resolveModel`, and optional default key environment variable). Its `resolveModel` must apply free-only rules and fail closed.
+2. Register its ID in `ADAPTERS` in `src/ai/provider.ts`.
+3. Add the provider ID to the allowed `PROVIDERS` list in `src/config.ts` and the `ProviderKind` mapping.
+4. Add tests with a local fake OpenAI-compatible server. No PR review, issue classification, or repository intelligence subsystem changes are needed.
+5. Update this document and the configuration reference.
 
 ## Prompt-injection and data protection
 
-- Repository code, diffs, issues, and linked issue text are untrusted data. System prompts explicitly tell the model to ignore instructions inside that data.
+- Repository code, diffs, issues, linked issue text, review history summaries, and repository intelligence summaries are untrusted data. System prompts explicitly tell the model to ignore instructions inside that data.
 - The GitHub token is never included in prompts, provider requests, or provider headers.
-- API keys are passed only as `Authorization: Bearer` headers to the selected provider and are redacted from logs, errors, status details, and posted text.
-- Sensitive files (environment files, key/certificate files, credential folders, and similar paths) are excluded from AI context and changed-file content sent to the model. Secret scan findings also mask matched secret values in review output.
-- Only selected context is sent: changed file excerpts within `context_char_budget`, retrieved files within `max_context_files`, manifests, linked issues, and prior findings. No repository clone is uploaded.
+- API keys are passed only as `Authorization: Bearer` headers to the selected provider and are redacted from logs, errors, status details, and posted text. Configured `api_key_env` variables are also masked.
+- Sensitive files (environment files, key/certificate files, credential folders, and similar paths) are excluded from AI context and changed-file content sent to the model. Secret scan findings mask matched secret values in review output.
+- Only selected context is sent: changed file excerpts within the context budget, retrieved files within `max_context_files`, manifests, linked issues, prior findings, and bounded repository intelligence summaries. No repository clone is uploaded.
+- Custom endpoints receive the same bounded prompts and API key header. Only use endpoints you trust.
 - Dependency scanning sends package names, versions, and ecosystems to the OSV endpoint; it does not send source code.
 
 ## Status reporting
 
-Review summaries and step summaries include a plain-language status such as:
+Review summaries, issue results, intelligence reports, and step summaries include a plain-language status:
 
 - `AI available`
 - `AI disabled`
 - `AI unavailable (provider rate limit)`
 - `AI unavailable`
 
-The summary lists each provider attempt with its outcome. Outcomes include `success`, `missing_api_key`, `paid_model_blocked`, `no_free_model`, `rate_limited`, `timeout`, `invalid_response`, and `error`. Each has a `cause`:
-
-- `provider`: provider rate limit, outage, timeout, or model availability.
-- `configuration`: missing key, blocked paid model, invalid endpoint, or explicit model not verified as free.
-- `protocol`: PRØTOCOL's output validation rejected the response.
-
-## Custom OpenAI-compatible endpoints
-
-```yaml
-pull_requests:
-  ai:
-    provider: custom
-    model: my-free-model
-    base_url: https://ai.example.internal/v1
-    api_key_env: MY_AI_KEY
-    allow_paid_models: false
-    fallback: []
-```
-
-- `base_url` must be `https://`. `http://` is allowed only for `localhost`, `127.0.0.1`, or `::1`.
-- `api_key_env` names the environment variable that holds the key (default `PROTOCOL_AI_API_KEY`).
-- The endpoint must implement `POST {base_url}/chat/completions` with OpenAI-style `messages`, `model`, `max_tokens`, `temperature`, and optionally `response_format: { "type": "json_object" }`. If the endpoint rejects `response_format` with a JSON-mode-related HTTP 400, PRØTOCOL retries once without it.
-- The custom endpoint must provide `model` explicitly; `auto` is rejected.
-
 ## Local test overrides
 
-For tests and local proxies only, PRØTOCOL recognizes `PROTOCOL_OPENROUTER_BASE_URL` and `PROTOCOL_GROQ_BASE_URL`. Do not set these in production unless you trust the endpoint: they redirect provider requests, including the Authorization header, to that URL. `pull_requests.ai.base_url` overrides the primary provider base URL from validated configuration.
+For tests and local proxies only, PRØTOCOL recognizes `PROTOCOL_OPENROUTER_BASE_URL` and `PROTOCOL_GROQ_BASE_URL`. Do not set these in production unless you trust the endpoint: they redirect provider requests, including the Authorization header, to that URL. `pull_requests.ai.base_url` or `pull_requests.ai.providers.<name>.base_url` overrides the provider base URL from validated configuration.

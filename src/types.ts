@@ -36,6 +36,8 @@ export interface ProviderStatus {
     | 'not_attempted'
     | 'missing_api_key'
     | 'paid_model_blocked'
+    | 'unverified_model_blocked'
+    | 'model_unavailable'
     | 'no_free_model'
     | 'rate_limited'
     | 'invalid_response'

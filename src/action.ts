@@ -7,7 +7,7 @@ import { Logger } from './logger.js';
 import { runReview } from './review.js';
 import { runIssueIntelligence } from './issues.js';
 import { runRepositoryIntelligence } from './intelligence.js';
-import { describeAIStatus } from './ai/provider.js';
+import { AIProviderManager, describeAIStatus } from './ai/provider.js';
 import type { ProcessRunner } from './static/semgrep.js';
 import {
   errorMessage,
@@ -104,13 +104,28 @@ function secretValues(env: NodeJS.ProcessEnv, config?: ProtocolConfig): string[]
     env.PROTOCOL_AI_API_KEY
   ];
   if (config?.pull_requests.ai.api_key_env) values.push(env[config.pull_requests.ai.api_key_env]);
+  if (config) {
+    for (const provider of Object.values(config.pull_requests.ai.providers ?? {})) {
+      if (provider.api_key_env) values.push(env[provider.api_key_env]);
+    }
+  }
   return values.filter((value): value is string => Boolean(value && value.length >= 6));
 }
 
 function applyInputOverrides(config: ProtocolConfig, inputs: ReturnType<typeof readInputs>): ProtocolConfig {
   if (!inputs.aiProvider && !inputs.aiModel) return config;
   const updated = JSON.parse(JSON.stringify(config)) as ProtocolConfig;
-  if (inputs.aiProvider) updated.pull_requests.ai.provider = inputs.aiProvider;
+  if (inputs.aiProvider) {
+    const currentOrder =
+      updated.pull_requests.ai.priority.length > 0
+        ? updated.pull_requests.ai.priority
+        : [updated.pull_requests.ai.provider, ...updated.pull_requests.ai.fallback];
+    updated.pull_requests.ai.provider = inputs.aiProvider;
+    updated.pull_requests.ai.priority = [
+      inputs.aiProvider,
+      ...currentOrder.filter((name) => name !== inputs.aiProvider)
+    ];
+  }
   if (inputs.aiModel) updated.pull_requests.ai.model = inputs.aiModel;
   try {
     return validateConfig(updated);
@@ -345,6 +360,14 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     return { ok: true, mode: 'skip', skipped: true, reason: 'PRØTOCOL is disabled in configuration.' };
   }
 
+  const aiManager = new AIProviderManager({
+    env,
+    ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+    logger
+  });
+
   if (planned === 'review') {
     if (prNumber === undefined) throw new Error('Internal error: missing pull request number.');
     const review = await runReview({
@@ -360,7 +383,8 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
       secrets: allSecrets,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
-      ...(options.semgrepRunner ? { semgrepRunner: options.semgrepRunner } : {})
+      ...(options.semgrepRunner ? { semgrepRunner: options.semgrepRunner } : {}),
+      aiManager
     });
     if (review.skipped) {
       logger.info(`Review skipped: ${review.reason ?? 'no reason given'}`);
@@ -418,7 +442,8 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
       env,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
       ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
-      ...(options.now ? { now: options.now } : {})
+      ...(options.now ? { now: options.now } : {}),
+      aiManager
     });
     appendSummary(
       summaryPath,
@@ -456,7 +481,13 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     logger,
     stateDir: options.stateDir ?? env.PROTOCOL_STATE_DIR ?? '.protocol-state',
     ...(options.reportPath ? { reportPath: options.reportPath } : {}),
-    ...(options.now ? { now: options.now } : {})
+    ...(options.now ? { now: options.now } : {}),
+    ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
+    env,
+    secrets: allSecrets,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+    aiManager
   });
   if (intelligence.skipped) {
     logger.info(`Repository intelligence skipped: ${intelligence.reason ?? 'no reason given'}`);
@@ -467,7 +498,11 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   writeGitHubOutput(outputsPath, 'open_count', '0');
   writeGitHubOutput(outputsPath, 'review_event', '');
   writeGitHubOutput(outputsPath, 'check_conclusion', '');
-  writeGitHubOutput(outputsPath, 'ai_status', 'not_used');
+  writeGitHubOutput(
+    outputsPath,
+    'ai_status',
+    intelligence.aiStatus ? describeAIStatus(intelligence.aiStatus) : 'not_used'
+  );
   writeGitHubOutput(outputsPath, 'labels_applied', '');
   writeGitHubOutput(outputsPath, 'report_path', intelligence.reportPath ?? '');
   return { ok: true, mode: 'intelligence', skipped: false, intelligence };

@@ -11,6 +11,7 @@ import {
   encodeStateMarker
 } from './helpers/reporting-bridge.js';
 import { startFakeGitHub, type FakeGitHub } from './helpers/fake-github.js';
+import { startFakeAI } from './helpers/fake-ai.js';
 import type { ReviewState, ReviewStateFinding } from '../src/types.js';
 
 function intelligenceConfigYaml(publishReport = false): string {
@@ -384,6 +385,113 @@ test('publish_report updates only the dedicated report issue, never classified i
     assert.equal(posts.length, 1);
   } finally {
     await ghServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('repository intelligence routes AI insights through the provider manager and keeps deterministic output when AI is unavailable', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-intel-ai-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  const reportPath = path.join(stateDir, 'report.md');
+  const aiServer = await startFakeAI({
+    onChat: () => ({
+      content: JSON.stringify({
+        summary: 'Recurring launcher crashes and repeated SQL findings are potential priorities.',
+        priorities: [
+          {
+            title: 'Investigate launcher crashes',
+            reason: 'Two crash reports share the launcher component.',
+            evidence: 'Issues #1 and #2'
+          }
+        ],
+        recommendations: [
+          { title: 'Add regression coverage', reason: 'Verify the launcher startup path before changing labels.' }
+        ]
+      })
+    })
+  });
+  const ghServer = await startFakeGitHub((gh) => {
+    seedIntelligenceRepo(gh, false);
+    gh.setContent(
+      gh.mainSha,
+      '.github/protocol.yml',
+      `version: 1
+pull_requests:
+  ai:
+    enabled: true
+    provider: custom
+    model: test-model
+    base_url: ${aiServer.baseUrl}
+    fallback: []
+    max_retries: 0
+    structured_retries: 0
+issues:
+  labels:
+    crash:
+      description: Application crashes or terminates unexpectedly
+    ui:
+      description: User interface issue
+    performance:
+      description: Performance or responsiveness issue
+    security:
+      description: Security vulnerability
+repository_intelligence:
+  enabled: true
+  recurring_issue_detection: true
+  recurring_review_detection: true
+  publish_report: false
+  lookback_days: 180
+  max_issues: 50
+  max_prs: 20
+  max_comment_lookups: 50
+  min_similarity: 0.35
+`
+    );
+  });
+  try {
+    const env = {
+      ...envFor(ghServer.gh, stateDir, outputPath, summaryPath),
+      PROTOCOL_AI_API_KEY: 'test-ai-key'
+    };
+    const result = await runAction({
+      env,
+      eventName: 'schedule',
+      eventPayload: {},
+      now: new Date(),
+      stateDir,
+      reportPath
+    });
+    assert.ok(result.intelligence);
+    assert.equal(result.intelligence.aiStatus?.used, true);
+    assert.equal(aiServer.ai.chatBodies[0]?.model, 'test-model');
+    const report = await readFile(reportPath, 'utf8');
+    assert.match(report, /## AI insights \(unconfirmed\)/);
+    assert.match(report, /Investigate launcher crashes/);
+    assert.match(report, /Add regression coverage/);
+    assert.match(report, /not confirmed root causes/i);
+    assert.match(report, /## Recurring issue patterns/);
+    const outputs = await readFile(outputPath, 'utf8');
+    assert.match(outputs, /ai_status=AI available/);
+
+    aiServer.ai.onChat = () => ({ status: 500, raw: { error: { message: 'temporarily unavailable' } } });
+    const unavailable = await runAction({
+      env,
+      eventName: 'schedule',
+      eventPayload: {},
+      now: new Date(),
+      stateDir,
+      reportPath
+    });
+    assert.ok(unavailable.intelligence);
+    assert.equal(unavailable.intelligence.aiStatus?.used, false);
+    const fallbackReport = await readFile(reportPath, 'utf8');
+    assert.match(fallbackReport, /AI insights were unavailable/);
+    assert.match(fallbackReport, /## Recurring issue patterns/);
+    assert.match(fallbackReport, /## Unresolved security findings/);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
     await rm(stateDir, { recursive: true, force: true });
   }
 });

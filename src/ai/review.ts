@@ -20,7 +20,7 @@ import {
   sanitizeSuggestedPatch,
   truncate
 } from '../util.js';
-import { completeStructured, type CompleteOptions } from './provider.js';
+import { AIProviderManager, completeStructured, type CompleteOptions } from './provider.js';
 
 export interface ContextFileForPrompt {
   path: string;
@@ -276,20 +276,25 @@ export async function runAIReview(input: {
   logger?: CompleteOptions<unknown>['logger'];
   fetchImpl?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
+  aiManager?: AIProviderManager;
 }): Promise<AIReviewRunResult> {
   const { config } = input;
   const prompt = buildReviewPrompt(input.promptInput, input.secrets ?? []);
-  const completion = await completeStructured({
+  const request = {
     config: config.pull_requests.ai,
-    apiKeyInput: input.apiKeyInput,
-    env: input.env,
+    operation: 'review' as const,
     system: prompt.system,
     user: prompt.user,
     validate: validateReviewOutput,
-    logger: input.logger,
-    fetchImpl: input.fetchImpl,
-    sleepFn: input.sleepFn
-  });
+    ...(input.apiKeyInput !== undefined ? { apiKeyInput: input.apiKeyInput } : {}),
+    ...(input.env ? { env: input.env } : {}),
+    ...(input.logger ? { logger: input.logger } : {}),
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    ...(input.sleepFn ? { sleepFn: input.sleepFn } : {})
+  };
+  const completion = input.aiManager
+    ? await input.aiManager.complete(request)
+    : await completeStructured(request);
   if (!completion.ok || !completion.value) {
     return { summary: '', findings: [], status: completion.status, ok: false };
   }

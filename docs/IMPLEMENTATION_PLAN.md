@@ -101,7 +101,7 @@ Non-negotiable constraints that shaped the design:
 ### 3.5 AI provider abstraction (`src/ai/provider.ts`, `src/ai/review.ts`, `src/ai/classify.ts`)
 
 - Provider specs built from primary + fallback; keys resolved per provider; fallback providers never borrow the primary's `ai_api_key` input.
-- OpenRouter: `/models` pricing check + `:free` suffix; explicit paid models blocked unless explicitly allowed; unavailable model list blocks unverified non-`:free` models.
+- OpenRouter: `openrouter/free` router or `/models` pricing check + `:free` suffix; paid models are always blocked in free-only mode; unavailable model list blocks unverified non-`:free` models.
 - Groq: `/models` intersection with known free-tier candidates for `auto`.
 - Custom: explicit model and HTTPS `base_url` required (HTTP only for localhost).
 - Timeouts with AbortController, bounded retries with exponential backoff, Retry-After honored only within local cap, structured validation retries, provider fallback, and a structured status list explaining each provider's outcome and cause.

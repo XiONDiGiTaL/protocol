@@ -11,6 +11,7 @@ import {
   type AnalysisCompleteness
 } from './findings.js';
 import { runAIReview } from './ai/review.js';
+import { AIProviderManager, isOperationEnabled } from './ai/provider.js';
 import { scanSecrets } from './static/secrets.js';
 import { scanPatterns } from './static/patterns.js';
 import { runSemgrep, type ProcessRunner } from './static/semgrep.js';
@@ -55,6 +56,7 @@ export interface RunReviewOptions {
   fetchImpl?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
   semgrepRunner?: ProcessRunner;
+  aiManager?: AIProviderManager;
 }
 
 export interface ReviewReactionResult {
@@ -91,7 +93,7 @@ export interface RunReviewResult {
 
 function emptyAIStatus(config: ProtocolConfig, detail: string): AIStatus {
   return {
-    enabled: config.pull_requests.ai.enabled,
+    enabled: isOperationEnabled(config.pull_requests.ai, 'review'),
     used: false,
     detail,
     providers: []
@@ -335,6 +337,15 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     aiStatus = emptyAIStatus(config, 'No changed files to analyze.');
     toolStatuses.push({ name: 'ai-review', status: 'skipped', detail: 'No changed files to analyze.' });
   } else {
+    const aiManager =
+      options.aiManager ??
+      new AIProviderManager({
+        ...(options.env ? { env: options.env } : {}),
+        ...(options.apiKeyInput !== undefined ? { apiKeyInput: options.apiKeyInput } : {}),
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+        ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+        logger
+      });
     const aiResult = await runAIReview({
       config,
       promptInput: {
@@ -356,7 +367,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
       ...(options.env ? { env: options.env } : {}),
       logger,
       ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {})
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+      aiManager
     });
     aiStatus = aiResult.status;
     aiSummary = aiResult.summary;
@@ -368,7 +380,7 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     });
     toolStatuses.push({
       name: 'ai-review',
-      status: aiResult.ok ? 'executed' : config.pull_requests.ai.enabled ? 'failed' : 'skipped',
+      status: aiResult.ok ? 'executed' : aiStatus.enabled ? 'failed' : 'skipped',
       detail: aiResult.ok
         ? `AI suggestions generated (${aiFindings.length})`
         : aiStatus.detail ?? 'AI unavailable',

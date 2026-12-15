@@ -21,7 +21,38 @@ pull_requests:
     enabled: true
     provider: openrouter
     model: auto
-    allow_paid_models: false
+    free_only: true
+    priority:
+      - openrouter
+      - groq
+    providers:
+      openrouter:
+        enabled: true
+        model: openrouter/free
+      groq:
+        enabled: true
+        model: auto
+    fallback:
+      - groq
+    fallback_behavior: next_provider
+    timeout_ms: 45000
+    max_retries: 2
+    max_retry_delay_ms: 5000
+    structured_retries: 1
+    max_output_tokens: 4000
+    max_context_chars: 60000
+    max_concurrency: 2
+    cache:
+      enabled: true
+      ttl_ms: 300000
+      max_entries: 50
+    operations:
+      review:
+        enabled: true
+      issues:
+        enabled: true
+      intelligence:
+        enabled: true
 
 issues:
   enabled: true

@@ -87,6 +87,10 @@ If your policy combines several events for the same workflow file, list every ev
 | `issues.opened` | Issues | Classifies only the newly opened issue. Editing, reopening, labeling, assigning, or closing never triggers classification. |
 | `schedule`, `workflow_dispatch` | Intelligence | Generates the repository report. |
 
+## AI provider secrets
+
+The workflow templates pass optional free-provider secrets to the action through environment variables: `OPENROUTER_API_KEY`, `GROQ_API_KEY`, and `PROTOCOL_AI_API_KEY`, plus an optional `AI_API_KEY` input for the first provider. Add them as repository or organization secrets. PRØTOCOL never commits keys, never sends the GitHub token to AI providers, and uses free-only provider selection. Free quotas and model availability are controlled by the providers. Fork runs do not receive these secrets. See [PROVIDERS.md](PROVIDERS.md) for key setup, provider priority, free-model rules, and failure behavior.
+
 ## Permissions
 
 | Job | Permissions |

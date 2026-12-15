@@ -4,12 +4,22 @@ import type { ProtocolConfig } from './config.js';
 import type { GitHubClient } from './github.js';
 import type { Logger } from './logger.js';
 import {
+  runIntelligenceAI,
+  type ValidatedIntelligenceOutput
+} from './ai/intelligence.js';
+import {
+  describeAIStatus,
+  isOperationEnabled,
+  type AIProviderManager
+} from './ai/provider.js';
+import {
   INTELLIGENCE_MARKER,
   findIssueMarker,
   findLatestReviewState
 } from './reporting.js';
 import {
   severityRank,
+  type AIStatus,
   type FindingSource,
   type IssueInfo,
   type IssueMarker,
@@ -35,6 +45,12 @@ export interface RunIntelligenceOptions {
   stateDir?: string;
   reportPath?: string;
   now?: Date;
+  secrets?: string[];
+  apiKeyInput?: string;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  aiManager?: AIProviderManager;
 }
 
 export interface RunIntelligenceResult {
@@ -43,6 +59,7 @@ export interface RunIntelligenceResult {
   reportPath?: string;
   markdown?: string;
   reportIssueUrl?: string;
+  aiStatus?: AIStatus;
   summary: {
     issuesScanned: number;
     prsScanned: number;
@@ -315,6 +332,8 @@ function renderIntelligenceReport(input: {
   reviewPatterns: ReviewPattern[];
   relationships: Relationship[];
   previousReportUrl?: string;
+  aiInsights?: ValidatedIntelligenceOutput | null;
+  aiStatus?: AIStatus;
 }): string {
   const { issues, pulls, issuePatterns, reviewPatterns, relationships, now } = input;
   const prByNumber = new Map(pulls.map((pull) => [pull.number, pull]));
@@ -499,6 +518,46 @@ function renderIntelligenceReport(input: {
   }
   lines.push('');
 
+  if (input.aiStatus) {
+    lines.push('## AI insights (unconfirmed)');
+    lines.push('');
+    lines.push(`- Status: ${describeAIStatus(input.aiStatus)}`);
+    if (input.aiStatus.providers.length > 0) {
+      const providers = input.aiStatus.providers
+        .map((provider) => `${provider.provider}${provider.model ? `/${provider.model}` : ''}: ${provider.outcome}`)
+        .join(', ');
+      lines.push(`- Provider attempts: ${providers}`);
+    }
+    if (input.aiInsights) {
+      lines.push('');
+      lines.push(input.aiInsights.summary);
+      if (input.aiInsights.priorities.length > 0) {
+        lines.push('', '### Potential priorities', '');
+        for (const priority of input.aiInsights.priorities) {
+          lines.push(
+            `- **${priority.title}** — ${priority.reason}${priority.evidence ? ` Evidence: ${priority.evidence}` : ''}`
+          );
+        }
+      }
+      if (input.aiInsights.recommendations.length > 0) {
+        lines.push('', '### Suggested verification and follow-up', '');
+        for (const recommendation of input.aiInsights.recommendations) {
+          lines.push(`- **${recommendation.title}** — ${recommendation.reason}`);
+        }
+      }
+      lines.push('');
+      lines.push('AI insights are advisory suggestions derived from the deterministic summary. They are not confirmed root causes.');
+    } else {
+      lines.push('');
+      lines.push(
+        input.aiStatus.enabled
+          ? `AI insights were unavailable for this run: ${input.aiStatus.detail ?? 'No free provider produced a valid response.'} Deterministic repository intelligence is complete for the data that was scanned.`
+          : 'AI insights are disabled in configuration; deterministic repository intelligence is complete.'
+      );
+    }
+    lines.push('');
+  }
+
   lines.push('## Method and limits');
   lines.push('');
   lines.push('- Issues are read from GitHub labels, PRØTOCOL classification markers, and simple text/component extraction.');
@@ -637,8 +696,81 @@ export async function runRepositoryIntelligence(options: RunIntelligenceOptions)
     ? summarizeReviewPatterns(pullRecords.flatMap((pull) => pull.occurrences))
     : [];
   const relationships = buildRelationships({ issues: issueRecords, pulls: pullRecords });
-  const securityCount = pullRecords.flatMap((pull) => pull.occurrences).filter((item) => item.finding.category === 'security').length;
+  const allOccurrences = pullRecords.flatMap((pull) => pull.occurrences);
+  const allRegressions = pullRecords.flatMap((pull) => pull.regressions);
+  const securityCount = allOccurrences.filter((item) => item.finding.category === 'security').length;
   const regressionCount = pullRecords.reduce((sum, pull) => sum + pull.regressions.length, 0);
+  const summary = {
+    issuesScanned: issueRecords.length,
+    prsScanned: pullRecords.length,
+    classifiedIssues: issueRecords.filter((issue) => issue.marker).length,
+    reviewedPrs: pullRecords.filter((pull) => pull.hasState).length,
+    issuePatterns: issuePatterns.length,
+    reviewPatterns: reviewPatterns.length,
+    unresolvedSecurity: securityCount,
+    relationships: relationships.length,
+    regressions: regressionCount
+  };
+
+  let aiInsights: ValidatedIntelligenceOutput | null = null;
+  let aiStatus: AIStatus | undefined;
+  if (isOperationEnabled(config.pull_requests.ai, 'intelligence')) {
+    const aiResult = await runIntelligenceAI({
+      config,
+      promptInput: {
+        repository: `${owner}/${repo}`,
+        lookbackDays: intel.lookback_days,
+        summary,
+        issuePatterns: issuePatterns.map((pattern) => ({
+          label: pattern.label,
+          component: pattern.component,
+          issueNumbers: pattern.issues.slice(0, 20).map((issue) => issue.number),
+          ...(pattern.similarity !== undefined ? { similarity: pattern.similarity } : {}),
+          sharedTerms: pattern.sharedTerms
+        })),
+        reviewPatterns: reviewPatterns.map((pattern) => ({
+          rule: pattern.rule,
+          category: pattern.category,
+          severity: pattern.severity,
+          source: pattern.source,
+          component: pattern.component,
+          distinctPrs: pattern.distinctPrs,
+          prNumbers: [...new Set(pattern.occurrences.map((occurrence) => occurrence.prNumber))].slice(0, 20)
+        })),
+        unresolvedSecurity: allOccurrences
+          .filter((occurrence) => occurrence.finding.category === 'security')
+          .slice(0, 30)
+          .map((occurrence) => ({
+            prNumber: occurrence.prNumber,
+            path: occurrence.finding.path,
+            severity: occurrence.finding.severity,
+            category: occurrence.finding.category,
+            description: occurrence.finding.description
+          })),
+        regressions: allRegressions.slice(0, 30).map((occurrence) => ({
+          prNumber: occurrence.prNumber,
+          path: occurrence.finding.path,
+          severity: occurrence.finding.severity,
+          category: occurrence.finding.category,
+          description: occurrence.finding.description
+        })),
+        relationships: relationships.map((relation) => ({
+          issueNumber: relation.issueNumber,
+          prNumber: relation.prNumber
+        }))
+      },
+      ...(options.secrets ? { secrets: options.secrets } : {}),
+      ...(options.apiKeyInput !== undefined ? { apiKeyInput: options.apiKeyInput } : {}),
+      ...(options.env ? { env: options.env } : {}),
+      logger,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+      ...(options.aiManager ? { aiManager: options.aiManager } : {})
+    });
+    aiStatus = aiResult.status;
+    aiInsights = aiResult.result;
+    logger.info(`Repository intelligence AI: ${describeAIStatus(aiStatus)}${aiStatus.detail ? ` (${aiStatus.detail})` : ''}`);
+  }
 
   const stateDir = options.stateDir ?? process.env.PROTOCOL_STATE_DIR ?? '.protocol-state';
   const reportPath = options.reportPath ?? path.join(stateDir, 'protocol-report.md');
@@ -677,7 +809,9 @@ export async function runRepositoryIntelligence(options: RunIntelligenceOptions)
     issuePatterns,
     reviewPatterns,
     relationships,
-    ...(previousReportUrl ? { previousReportUrl } : {})
+    ...(previousReportUrl ? { previousReportUrl } : {}),
+    ...(aiStatus ? { aiStatus } : {}),
+    ...(aiInsights ? { aiInsights } : {})
   });
 
   await mkdir(path.dirname(reportPath), { recursive: true });
@@ -707,17 +841,8 @@ export async function runRepositoryIntelligence(options: RunIntelligenceOptions)
     reportPath,
     markdown,
     ...(reportIssueUrl ? { reportIssueUrl } : {}),
-    summary: {
-      issuesScanned: issueRecords.length,
-      prsScanned: pullRecords.length,
-      classifiedIssues: issueRecords.filter((issue) => issue.marker).length,
-      reviewedPrs: pullRecords.filter((pull) => pull.hasState).length,
-      issuePatterns: issuePatterns.length,
-      reviewPatterns: reviewPatterns.length,
-      unresolvedSecurity: securityCount,
-      relationships: relationships.length,
-      regressions: regressionCount
-    }
+    ...(aiStatus ? { aiStatus } : {}),
+    summary
   };
   logger.info(
     `Repository intelligence: ${issueRecords.length} issue(s), ${pullRecords.length} PR(s), ${issuePatterns.length} issue pattern(s), ${reviewPatterns.length} review pattern(s).`

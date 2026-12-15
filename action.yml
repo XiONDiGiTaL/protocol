@@ -10,15 +10,15 @@ inputs:
     description: 'GitHub token used for read API calls and review/check/issue writes. Use secrets.GITHUB_TOKEN with least-privilege permissions.'
     required: true
   ai_api_key:
-    description: 'Optional API key for the primary AI provider. Prefer provider-specific secrets and never commit keys.'
+    description: 'Optional free-tier API key for the first AI provider. Prefer provider-specific secrets and never commit keys.'
     required: false
     default: ''
   ai_provider:
-    description: 'Optional override for pull_requests.ai.provider (openrouter, groq, or custom).'
+    description: 'Optional override for the first provider in pull_requests.ai.priority (openrouter, groq, or custom).'
     required: false
     default: ''
   ai_model:
-    description: 'Optional override for pull_requests.ai.model. Use auto for free-model selection.'
+    description: 'Optional override for pull_requests.ai.model. Use openrouter/free or auto for free-model selection.'
     required: false
     default: ''
   mode:
@@ -48,7 +48,7 @@ outputs:
   check_conclusion:
     description: 'PRØTOCOL check conclusion: success, failure, or skipped.'
   ai_status:
-    description: 'Plain-language AI availability status.'
+    description: 'Plain-language free AI availability status.'
   labels_applied:
     description: 'Comma-separated labels classified for a newly opened issue.'
   report_path:

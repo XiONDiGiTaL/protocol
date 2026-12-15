@@ -42,18 +42,47 @@ pull_requests:
     include_existing_checks: true
   ai:
     enabled: true
-    provider: openrouter             # openrouter | groq | custom
-    model: auto                      # auto or explicit model ID
-    allow_paid_models: false
-    fallback: [groq]
+    provider: openrouter             # openrouter | groq | custom (legacy primary selector)
+    model: auto                      # auto | openrouter/free | explicit free model ID
+    free_only: true                  # must be true; paid models are always blocked
+    priority: [openrouter, groq]     # ordered provider priority
+    providers:
+      openrouter:
+        enabled: true
+        model: openrouter/free       # free router, auto, or a verified free ID
+      groq:
+        enabled: true
+        model: auto                  # auto or a known free-tier candidate
+      # custom:
+      #   enabled: false
+      #   model: optional-explicit-model
+      #   base_url: https://example.invalid/v1
+      #   api_key_env: PROTOCOL_AI_API_KEY
+      #   free_confirmed: false      # true only for a trusted remote free endpoint
+    fallback: [groq]                 # legacy fallback order when priority is omitted
+    fallback_behavior: next_provider # next_provider | fail
     timeout_ms: 45000                # 1000..300000
     max_retries: 2                   # 0..5
     max_retry_delay_ms: 5000         # 0..60000
     structured_retries: 1            # 0..3
     min_confidence: 0.6              # 0..1
     max_output_tokens: 4000          # 256..32000
-    # base_url: https://example.invalid/v1   # required for custom; optional override
-    # api_key_env: PROTOCOL_AI_API_KEY       # env var for custom provider key
+    max_context_chars: 60000         # 2000..400000
+    max_concurrency: 2               # 1..10
+    cache:
+      enabled: true
+      ttl_ms: 300000                 # 0..3600000
+      max_entries: 50                # 1..500
+    operations:
+      review:
+        enabled: true
+        # model, timeout_ms, max_retries, max_retry_delay_ms,
+        # structured_retries, max_output_tokens, max_context_chars
+      issues:
+        enabled: true
+      intelligence:
+        enabled: true
+    # Legacy fields kept for compatibility: allow_paid_models must be false.
 
 issues:
   enabled: true
@@ -181,23 +210,60 @@ All fields are optional; omitted fields use the defaults shown. The sample `.git
 
 ## `pull_requests.ai`
 
-See [PROVIDERS.md](PROVIDERS.md) for provider setup, free-model rules, and failure behavior.
+The AI provider manager configuration is shared by all AI-assisted operations: pull request review (including inline finding explanations), issue classification, and repository intelligence insights. Deterministic checks never depend on it. See [PROVIDERS.md](PROVIDERS.md) for provider setup, free-model rules, quotas, and failure behavior.
+
+### Free-only enforcement
+
+Free-only inference is mandatory:
+
+- `free_only` must be `true`; setting it to `false` is a configuration error.
+- `allow_paid_models: true` is rejected for backward compatibility with older configurations. `allow_paid_models: false` is accepted.
+- OpenRouter accepts `openrouter/free`, `model: auto` (zero-price or `:free` models only), and explicit `:free` or verified zero-price model IDs. Paid models are blocked.
+- Groq `model: auto` selects only known free-tier candidates. Explicit Groq models must be in PRØTOCOL's known free-tier list and available on the account; unverified models fail closed.
+- Custom endpoints require an explicit model. Localhost endpoints are allowed; remote endpoints require `providers.custom.free_confirmed: true`. Unconfirmed remote endpoints fail closed.
+
+### Shared settings
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Enables AI review and issue classification. |
-| `provider` | `openrouter` | Primary provider: `openrouter`, `groq`, or `custom`. |
-| `model` | `auto` | `auto` resolves a free model. OpenRouter accepts an explicit `:free` model ID, or a paid model only when `allow_paid_models: true`. Custom providers require an explicit model. |
-| `allow_paid_models` | `false` | Must be explicitly set to `true` before a non-free OpenRouter model can be used. PRØTOCOL never silently selects a paid model. |
-| `fallback` | `[groq]` | Ordered fallback providers. The primary provider is removed from this list automatically. |
+| `enabled` | `true` | Master switch for AI review, issue classification, and repository intelligence insights. Each operation also has its own `enabled` flag. |
+| `provider` | `openrouter` | Legacy primary provider selector (`openrouter`, `groq`, or `custom`). Used with `fallback` when `priority` is not set. |
+| `model` | `auto` | Default primary model for the first provider unless `providers.<name>.model` or an operation model overrides it. OpenRouter supports `openrouter/free`, `auto`, and free IDs; custom providers require an explicit model. |
+| `free_only` | `true` | Must be `true`. Paid models and unverified models are blocked. |
+| `allow_paid_models` | `false` | Legacy key. Only `false` is accepted; `true` is a configuration error. |
+| `priority` | `[openrouter, groq]` | Ordered free provider priority. When omitted, PRØTOCOL uses `[provider, ...fallback]`. The first enabled provider is tried first. |
+| `fallback` | `[groq]` | Legacy fallback provider list used to derive priority when `priority` is omitted. |
+| `fallback_behavior` | `next_provider` | `next_provider` tries the next eligible provider after a provider failure. `fail` stops after the first failed provider. |
+| `providers` | `{}` | Provider-specific settings keyed by `openrouter`, `groq`, or `custom`. Each accepts `enabled`, `model`, `base_url`, `api_key_env`, and `free_confirmed`. |
 | `timeout_ms` | `45000` | Per-request timeout. Model list requests are capped at 15 seconds. |
-| `max_retries` | `2` | Retries per chat request for 429 (within the local wait cap), 5xx, timeout, and network errors. |
-| `max_retry_delay_ms` | `5000` | Maximum Retry-After wait PRØTOCOL will honor. Longer provider waits are reported as rate limits and fallback is attempted. |
+| `max_retries` | `2` | Bounded retries per chat request for 429 (within the local wait cap), 5xx, timeout, and network errors. |
+| `max_retry_delay_ms` | `5000` | Maximum Retry-After wait and exponential-backoff cap. A longer Retry-After is reported as `rate_limited` and fallback is attempted. |
 | `structured_retries` | `1` | Retries when a provider returns invalid JSON or schema violations. |
-| `min_confidence` | `0.6` | AI findings and issue label suggestions below this confidence are dropped. |
+| `min_confidence` | `0.6` | AI findings below this confidence are dropped. |
 | `max_output_tokens` | `4000` | Maximum completion tokens sent to the provider. |
-| `base_url` | none | Optional override for the primary provider; required for `custom`. Must be HTTPS except localhost/127.0.0.1/::1. |
+| `max_context_chars` | `60000` | Hard cap on the user/context prompt sent to a provider. Review context budgets still apply first. |
+| `max_concurrency` | `2` | Maximum in-flight provider HTTP requests for this run (1-10). |
+| `cache.enabled` | `true` | Reuse validated results for identical requests in the same workflow run. |
+| `cache.ttl_ms` | `300000` | Cache lifetime in milliseconds. `0` disables effective caching. |
+| `cache.max_entries` | `50` | Maximum cached validated results. |
+| `base_url` | none | Optional base URL override for the primary provider; required for `custom`. Must be HTTPS except localhost/127.0.0.1/::1. |
 | `api_key_env` | `PROTOCOL_AI_API_KEY` for custom | Environment variable read for the custom provider key. Pattern: uppercase letters, digits, underscore; 3-64 characters. |
+
+### Per-operation settings
+
+`pull_requests.ai.operations` configures `review`, `issues`, and `intelligence` independently. Omitted operations inherit the shared settings and are enabled by default. Each operation accepts `enabled`, `model`, `timeout_ms`, `max_retries`, `max_retry_delay_ms`, `structured_retries`, `max_output_tokens`, and `max_context_chars`. An operation `model` overrides the primary provider model for that operation only. Disabling an operation leaves deterministic review, issue safety behavior, and deterministic repository intelligence working.
+
+### Provider health, caching, and concurrency
+
+- Provider failures are tracked in memory for the current workflow run. Later calls skip a provider that already failed in that run and report `not_attempted` with the earlier failure.
+- Identical requests within the same run can reuse a validated cached result when caching is enabled.
+- HTTP calls share the `max_concurrency` limit; retries and fallbacks remain bounded by `max_retries`, `structured_retries`, and `max_retry_delay_ms`.
+
+### Custom endpoints
+
+- A remote custom endpoint requires `pull_requests.ai.providers.custom.free_confirmed: true` in addition to an explicit model and HTTPS `base_url`. Set this only for an endpoint you know provides free inference; PRØTOCOL cannot verify a third-party endpoint's pricing.
+- Localhost endpoints (`localhost`, `127.0.0.1`, `::1`) are allowed with HTTP for local testing.
+- The custom endpoint must implement OpenAI-compatible `POST {base_url}/chat/completions`.
 
 ## `issues`
 

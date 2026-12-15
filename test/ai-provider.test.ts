@@ -2,12 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AIConfig } from '../src/config.js';
 import { defaultConfig } from '../src/config.js';
-import { completeStructured } from '../src/ai/provider.js';
+import { AIProviderManager, completeStructured } from '../src/ai/provider.js';
 import { startFakeAI, chatPrompt } from './helpers/fake-ai.js';
 
 function config(overrides: Partial<AIConfig> = {}): AIConfig {
   return {
     ...defaultConfig().pull_requests.ai,
+    priority: [],
     fallback: [],
     max_retries: 0,
     structured_retries: 0,
@@ -67,33 +68,25 @@ test('OpenRouter auto refuses to select a model when no free model exists', asyn
   }
 });
 
-test('explicit paid models are blocked unless allow_paid_models is true', async () => {
+test('explicit paid models are always blocked in free-only mode', async () => {
   const server = await startFakeAI({
     models: [{ id: 'paid/model', pricing: { prompt: '0.001', completion: '0.002' }, context_length: 64_000 }],
     onChat: () => ({ content: VALID })
   });
   try {
-    const blocked = await completeStructured({
-      config: config({ model: 'paid/model', allow_paid_models: false }),
-      env: { OPENROUTER_API_KEY: 'or-key', PROTOCOL_OPENROUTER_BASE_URL: server.baseUrl },
-      system: 'system',
-      user: 'user',
-      validate: (value) => value
-    });
-    assert.equal(blocked.ok, false);
-    assert.equal(blocked.status.providers[0]?.outcome, 'paid_model_blocked');
+    for (const allowPaid of [false, true]) {
+      const blocked = await completeStructured({
+        config: config({ model: 'paid/model', allow_paid_models: allowPaid }),
+        env: { OPENROUTER_API_KEY: 'or-key', PROTOCOL_OPENROUTER_BASE_URL: server.baseUrl },
+        system: 'system',
+        user: 'user',
+        validate: (value) => value
+      });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.status.providers[0]?.outcome, 'paid_model_blocked');
+      assert.match(String(blocked.status.providers[0]?.detail), /not free/i);
+    }
     assert.equal(server.ai.chatBodies.length, 0);
-
-    const allowed = await completeStructured({
-      config: config({ model: 'paid/model', allow_paid_models: true }),
-      env: { OPENROUTER_API_KEY: 'or-key', PROTOCOL_OPENROUTER_BASE_URL: server.baseUrl },
-      system: 'system',
-      user: 'user',
-      validate: (value) => value
-    });
-    assert.equal(allowed.ok, true);
-    assert.equal(allowed.model, 'paid/model');
-    assert.match(String(allowed.status.providers[0]?.detail), /explicit paid model/i);
   } finally {
     await server.close();
   }
@@ -327,5 +320,155 @@ test('custom providers require an explicit model and work with an OpenAI-compati
     assert.equal(server.ai.chatBodies[0]?.model, 'local-model');
   } finally {
     await server.close();
+  }
+});
+
+test('OpenRouter free model router is sent directly without a model list lookup', async () => {
+  const server = await startFakeAI({
+    modelsStatus: 500,
+    onChat: () => ({ content: VALID })
+  });
+  try {
+    const result = await completeStructured({
+      config: config({ model: 'openrouter/free' }),
+      env: { OPENROUTER_API_KEY: 'or-key', PROTOCOL_OPENROUTER_BASE_URL: server.baseUrl },
+      system: 'system',
+      user: 'user',
+      validate: (value) => value as { ok: boolean }
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.provider, 'openrouter');
+    assert.equal(result.model, 'openrouter/free');
+    assert.equal(server.ai.chatBodies[0]?.model, 'openrouter/free');
+    assert.equal(server.ai.requests.some((request) => request.path.endsWith('/models')), false);
+  } finally {
+    await server.close();
+  }
+});
+
+test('Groq explicit free-tier model must be known and available', async () => {
+  const server = await startFakeAI({
+    models: [{ id: 'llama-3.3-70b-versatile' }, { id: 'not-free/unknown' }],
+    onChat: () => ({ content: VALID })
+  });
+  const env = {
+    GROQ_API_KEY: 'groq-key',
+    PROTOCOL_GROQ_BASE_URL: server.baseUrl
+  };
+  try {
+    const ok = await completeStructured({
+      config: config({ provider: 'groq', model: 'llama-3.3-70b-versatile' }),
+      env,
+      system: 'system',
+      user: 'user',
+      validate: (value) => value as { ok: boolean }
+    });
+    assert.equal(ok.ok, true);
+    assert.equal(ok.provider, 'groq');
+    assert.equal(ok.model, 'llama-3.3-70b-versatile');
+
+    const unknown = await completeStructured({
+      config: config({ provider: 'groq', model: 'not-free/unknown' }),
+      env,
+      system: 'system',
+      user: 'user',
+      validate: (value) => value
+    });
+    assert.equal(unknown.ok, false);
+    assert.equal(unknown.status.providers[0]?.outcome, 'paid_model_blocked');
+    assert.match(String(unknown.status.providers[0]?.detail), /known free-tier Groq model list/);
+
+    const unavailable = await completeStructured({
+      config: config({ provider: 'groq', model: 'openai/gpt-oss-20b' }),
+      env,
+      system: 'system',
+      user: 'user',
+      validate: (value) => value
+    });
+    assert.equal(unavailable.ok, false);
+    assert.equal(unavailable.status.providers[0]?.outcome, 'model_unavailable');
+    assert.equal(server.ai.chatBodies.length, 1);
+  } finally {
+    await server.close();
+  }
+});
+
+test('provider priority and provider-specific and per-operation models are respected', async () => {
+  const openrouter = await startFakeAI({
+    models: [{ id: 'test/free-model', pricing: { prompt: '0', completion: '0' } }],
+    onChat: () => ({ content: VALID })
+  });
+  const groq = await startFakeAI({
+    models: [{ id: 'openai/gpt-oss-20b' }],
+    onChat: () => ({ content: VALID })
+  });
+  try {
+    const env = {
+      OPENROUTER_API_KEY: 'or-key',
+      GROQ_API_KEY: 'groq-key',
+      PROTOCOL_OPENROUTER_BASE_URL: openrouter.baseUrl,
+      PROTOCOL_GROQ_BASE_URL: groq.baseUrl
+    };
+    const priorityResult = await completeStructured({
+      config: config({
+        provider: 'openrouter',
+        fallback: ['groq'],
+        priority: ['groq', 'openrouter'],
+        providers: {
+          groq: { model: 'openai/gpt-oss-20b' },
+          openrouter: { model: 'test/free-model' }
+        }
+      }),
+      env,
+      system: 'system',
+      user: 'priority',
+      validate: (value) => value as { ok: boolean }
+    });
+    assert.equal(priorityResult.ok, true);
+    assert.equal(priorityResult.provider, 'groq');
+    assert.equal(priorityResult.model, 'openai/gpt-oss-20b');
+    assert.equal(openrouter.ai.chatBodies.length, 0);
+
+    const operationResult = await completeStructured({
+      config: config({
+        model: 'test/free-model:free',
+        providers: { openrouter: { model: 'ignored/provider-free:free' } },
+        operations: {
+          ...defaultConfig().pull_requests.ai.operations,
+          review: { enabled: true, model: 'operation-review:free' },
+          issues: { enabled: true, model: 'operation-issues:free' }
+        }
+      }),
+      env,
+      system: 'system',
+      user: 'operation',
+      operation: 'issues',
+      validate: (value) => value as { ok: boolean }
+    });
+    assert.equal(operationResult.ok, true);
+    assert.equal(operationResult.model, 'operation-issues:free');
+    assert.equal(openrouter.ai.chatBodies[0]?.model, 'operation-issues:free');
+
+    const disabled = await completeStructured({
+      config: config({
+        model: 'test/free-model:free',
+        operations: {
+          ...defaultConfig().pull_requests.ai.operations,
+          review: { enabled: false }
+        }
+      }),
+      env,
+      system: 'system',
+      user: 'disabled',
+      operation: 'review',
+      validate: (value) => value
+    });
+    assert.equal(disabled.ok, false);
+    assert.equal(disabled.status.enabled, false);
+    assert.match(disabled.status.detail ?? '', /disabled/);
+    assert.equal(openrouter.ai.chatBodies.length, 1);
+  } finally {
+    await openrouter.close();
+    await groq.close();
   }
 });

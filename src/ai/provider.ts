@@ -1,17 +1,29 @@
-import type { AIConfig } from '../config.js';
+import type { AIConfig, AIOperationName } from '../config.js';
 import type { Logger } from '../logger.js';
 import type { AIStatus, ProviderStatus } from '../types.js';
 import {
   errorMessage,
   extractJsonObject,
   redactSensitiveText,
+  sha256,
   sleep as defaultSleep,
   truncate
 } from '../util.js';
 
+export type AIOperation = AIOperationName;
+
+export interface ProviderManagerOptions {
+  env?: NodeJS.ProcessEnv;
+  apiKeyInput?: string;
+  fetchImpl?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  logger?: Logger;
+}
+
 export interface CompleteOptions<T> {
   config: AIConfig;
-  /** Value of the action's ai_api_key input. Applies to the primary provider. */
+  operation?: AIOperation;
+  /** Value of the action's ai_api_key input. Applies to the first provider only. */
   apiKeyInput?: string;
   env?: NodeJS.ProcessEnv;
   system: string;
@@ -20,6 +32,8 @@ export interface CompleteOptions<T> {
   logger?: Logger;
   fetchImpl?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
+  /** Optional stable key for caching identical work within the current run. */
+  cacheKey?: string;
 }
 
 export interface AICompletion<T> {
@@ -27,27 +41,51 @@ export interface AICompletion<T> {
   value?: T;
   provider?: string;
   model?: string;
+  cached?: boolean;
   status: AIStatus;
 }
+
+type ProviderKind = 'openrouter' | 'groq' | 'custom';
 
 interface ProviderSpec {
   name: string;
   baseUrl: string;
   apiKey: string;
   model: string;
-  allowPaid: boolean;
   isPrimary: boolean;
-  kind: 'openrouter' | 'groq' | 'custom';
+  kind: ProviderKind;
   keyEnvName: string;
-  baseUrlIsOverride: boolean;
+  enabled: boolean;
+  freeConfirmed: boolean;
+  localEndpoint: boolean;
+  adapter: ProviderAdapter;
 }
+
+interface ProviderAdapter {
+  id: ProviderKind;
+  defaultBaseUrl: string;
+  baseUrlEnv?: string;
+  keyEnvName: string;
+  resolveModel(input: {
+    spec: ProviderSpec;
+    config: AIConfig;
+    request: RequestFn;
+  }): Promise<ResolvedModel | ModelFailure>;
+}
+
+type FetchResult =
+  | { ok: true; data: Record<string, unknown>; text: string }
+  | { ok: false; status: number; text: string; retryAfterMs?: number };
+
+type RequestFn = (url: string, init: RequestInit, timeoutMs: number) => Promise<FetchResult>;
 
 const OPENROUTER_DEFAULT = 'https://openrouter.ai/api/v1';
 const GROQ_DEFAULT = 'https://api.groq.com/openai/v1';
+const OPENROUTER_FREE_ROUTER = 'openrouter/free';
 
-// Models that Groq has historically offered on its free tier. PRØTOCOL only
-// auto-selects from this list; it never guesses at an unknown paid model.
-const GROQ_FREE_CANDIDATES = [
+// Groq does not expose pricing metadata in its OpenAI-compatible API. PRØTOCOL
+// only accepts known free-tier candidate models in free-only mode.
+export const GROQ_FREE_CANDIDATES = [
   'llama-3.3-70b-versatile',
   'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
@@ -56,15 +94,9 @@ const GROQ_FREE_CANDIDATES = [
   'deepseek-r1-distill-llama-70b',
   'gemma2-9b-it',
   'mixtral-8x7b-32768'
-];
+] as const;
 
-interface ModelsResponse {
-  data?: Array<Record<string, unknown>>;
-}
-
-type FetchResult =
-  | { ok: true; data: Record<string, unknown>; text: string }
-  | { ok: false; status: number; text: string; retryAfterMs?: number };
+type FetchResultResult = Awaited<ReturnType<typeof fetch>>;
 
 class ChatHttpError extends Error {
   constructor(
@@ -80,58 +112,6 @@ class ChatHttpError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function apiKeyFor(
-  name: string,
-  config: AIConfig,
-  input: string | undefined,
-  env: NodeJS.ProcessEnv,
-  isPrimary: boolean
-): { key: string; envName: string } {
-  if (name === 'openrouter') {
-    const envName = 'OPENROUTER_API_KEY';
-    return { key: env[envName] ?? (isPrimary ? input : undefined) ?? '', envName };
-  }
-  if (name === 'groq') {
-    const envName = 'GROQ_API_KEY';
-    return { key: env[envName] ?? (isPrimary ? input : undefined) ?? '', envName };
-  }
-  const envName = config.api_key_env ?? 'PROTOCOL_AI_API_KEY';
-  return { key: env[envName] ?? (isPrimary ? input : undefined) ?? '', envName };
-}
-
-function specsFor(config: AIConfig, apiKeyInput: string | undefined, env: NodeJS.ProcessEnv): ProviderSpec[] {
-  const names = [...new Set([config.provider, ...config.fallback])];
-  const specs: ProviderSpec[] = [];
-  for (const name of names) {
-    const isPrimary = name === config.provider;
-    const kind = name === 'openrouter' || name === 'groq' ? name : 'custom';
-    const { key, envName } = apiKeyFor(name, config, apiKeyInput, env, isPrimary);
-    let baseUrl =
-      kind === 'openrouter'
-        ? env.PROTOCOL_OPENROUTER_BASE_URL ?? OPENROUTER_DEFAULT
-        : kind === 'groq'
-          ? env.PROTOCOL_GROQ_BASE_URL ?? GROQ_DEFAULT
-          : config.base_url ?? '';
-    let baseUrlIsOverride = false;
-    if (isPrimary && config.base_url) {
-      baseUrl = config.base_url;
-      baseUrlIsOverride = true;
-    }
-    specs.push({
-      name,
-      baseUrl: baseUrl.replace(/\/+$/, ''),
-      apiKey: key,
-      model: isPrimary ? config.model : 'auto',
-      allowPaid: config.allow_paid_models,
-      isPrimary,
-      kind,
-      keyEnvName: envName,
-      baseUrlIsOverride
-    });
-  }
-  return specs;
 }
 
 function parseRetryAfter(headers: Headers): number | undefined {
@@ -160,16 +140,15 @@ async function requestJson(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url, { ...init, signal: controller.signal });
+    const response: FetchResultResult = await fetchImpl(url, { ...init, signal: controller.signal });
     const text = await response.text();
     if (!response.ok) {
+      const retryAfterMs = parseRetryAfter(response.headers);
       return {
         ok: false,
         status: response.status,
         text,
-        ...(parseRetryAfter(response.headers) !== undefined
-          ? { retryAfterMs: parseRetryAfter(response.headers) }
-          : {})
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
       };
     }
     let data: Record<string, unknown> = {};
@@ -227,10 +206,13 @@ interface ModelFailure {
   status: ProviderStatus;
 }
 
-async function listModels(spec: ProviderSpec, timeoutMs: number, fetchImpl: typeof fetch): Promise<Array<Record<string, unknown>> | null> {
+async function listModels(
+  spec: ProviderSpec,
+  config: AIConfig,
+  request: RequestFn
+): Promise<Array<Record<string, unknown>> | null> {
   try {
-    const result = await requestJson(
-      fetchImpl,
+    const result = await request(
       `${spec.baseUrl}/models`,
       {
         method: 'GET',
@@ -241,7 +223,7 @@ async function listModels(spec: ProviderSpec, timeoutMs: number, fetchImpl: type
           'X-Title': 'PROTOCOL'
         }
       },
-      Math.min(timeoutMs, 15_000)
+      Math.min(config.timeout_ms, 15_000)
     );
     if (!result.ok) return null;
     const data = result.data.data;
@@ -252,41 +234,49 @@ async function listModels(spec: ProviderSpec, timeoutMs: number, fetchImpl: type
   }
 }
 
-async function resolveModel(
+function adapterFailure(
   spec: ProviderSpec,
-  config: AIConfig,
-  fetchImpl: typeof fetch
-): Promise<ResolvedModel | ModelFailure> {
-  const auto = spec.model === 'auto' || (spec.kind === 'openrouter' && spec.model === 'openrouter/free');
-  const failure = (outcome: ProviderStatus['outcome'], detail: string, cause: ProviderStatus['cause']): ModelFailure => ({
-    ok: false,
-    status: { provider: spec.name, outcome, detail, cause }
-  });
+  outcome: ProviderStatus['outcome'],
+  detail: string,
+  cause: ProviderStatus['cause']
+): ModelFailure {
+  return { ok: false, status: { provider: spec.name, outcome, detail, cause } };
+}
 
-  if (spec.kind === 'openrouter') {
-    if (spec.model !== 'auto' && spec.model !== 'openrouter/free' && spec.model.endsWith(':free')) {
-      return { ok: true, model: spec.model, detail: 'Free model selected by explicit :free suffix.' };
+const openRouterAdapter: ProviderAdapter = {
+  id: 'openrouter',
+  defaultBaseUrl: OPENROUTER_DEFAULT,
+  baseUrlEnv: 'PROTOCOL_OPENROUTER_BASE_URL',
+  keyEnvName: 'OPENROUTER_API_KEY',
+  async resolveModel({ spec, config, request }) {
+    if (spec.model === OPENROUTER_FREE_ROUTER) {
+      return {
+        ok: true,
+        model: OPENROUTER_FREE_ROUTER,
+        detail: 'OpenRouter free model router selected; it routes only to free models.'
+      };
     }
-    const models = await listModels(spec, config.timeout_ms, fetchImpl);
-    if (models === null) {
-      if (!auto && spec.allowPaid) return { ok: true, model: spec.model };
-      if (spec.model !== 'auto' && spec.model !== 'openrouter/free' && !spec.allowPaid) {
-        return failure(
-          'paid_model_blocked',
-          `Could not verify that "${spec.model}" is free because the OpenRouter model list was unavailable. Choose a model ending in ":free" or set allow_paid_models explicitly.`,
-          'configuration'
-        );
+    if (spec.model === 'auto') {
+      const models = await listModels(spec, config, request);
+      if (models === null) {
+        return adapterFailure(spec, 'error', 'Could not retrieve the OpenRouter model list.', 'provider');
       }
-      return failure('error', 'Could not retrieve the OpenRouter model list.', 'provider');
-    }
-    if (auto) {
       const free = models
         .filter(isFreeOpenRouterModel)
         .filter((model) => typeof model.id === 'string' && model.id.length > 0)
-        .sort((a, b) => openRouterModelScore(b) - openRouterModelScore(a) || String(a.id).localeCompare(String(b.id)));
+        .sort(
+          (a, b) =>
+            openRouterModelScore(b) - openRouterModelScore(a) ||
+            String(a.id).localeCompare(String(b.id))
+        );
       const selected = free[0];
       if (!selected) {
-        return failure('no_free_model', 'OpenRouter returned no free models. No paid model was selected.', 'provider');
+        return adapterFailure(
+          spec,
+          'no_free_model',
+          'OpenRouter returned no free models. No paid model was selected.',
+          'provider'
+        );
       }
       return {
         ok: true,
@@ -294,61 +284,230 @@ async function resolveModel(
         detail: 'Free model selected from the OpenRouter model list; paid models were excluded.'
       };
     }
-    const found = models.find((model) => String(model.id ?? '') === spec.model);
-    if (found && isFreeOpenRouterModel(found)) return { ok: true, model: spec.model };
-    if (spec.allowPaid) {
-      return { ok: true, model: spec.model, detail: 'Explicit paid model allowed by configuration.' };
+    if (spec.model.endsWith(':free')) {
+      return {
+        ok: true,
+        model: spec.model,
+        detail: 'Free model selected by explicit :free suffix.'
+      };
     }
-    if (found) {
-      return failure(
+    const models = await listModels(spec, config, request);
+    if (models === null) {
+      return adapterFailure(
+        spec,
         'paid_model_blocked',
-        `Model "${spec.model}" is not free. PRØTOCOL did not select a paid model. Use a free model or set allow_paid_models explicitly.`,
+        `Could not verify that "${spec.model}" is free because the OpenRouter model list was unavailable. Only verified free models can be used.`,
         'configuration'
       );
     }
-    return failure(
-      'paid_model_blocked',
-      `Model "${spec.model}" was not found in the OpenRouter model list and cannot be verified as free.`,
-      'configuration'
-    );
-  }
-
-  if (spec.kind === 'groq') {
-    if (auto) {
-      const models = await listModels(spec, config.timeout_ms, fetchImpl);
-      if (models === null) return failure('error', 'Could not retrieve the Groq model list.', 'provider');
-      const available = new Set(models.map((model) => String(model.id ?? '')));
-      const selected = GROQ_FREE_CANDIDATES.find((candidate) => available.has(candidate));
-      if (!selected) {
-        return failure('no_free_model', 'No known free-tier Groq model is available on this account.', 'provider');
-      }
-      return {
-        ok: true,
-        model: selected,
-        detail: 'Groq free-tier eligibility depends on the account plan; PRØTOCOL selected only a known free-tier candidate.'
-      };
+    const found = models.find((model) => String(model.id ?? '') === spec.model);
+    if (!found) {
+      return adapterFailure(
+        spec,
+        'model_unavailable',
+        `Model "${spec.model}" was not found in the OpenRouter model list.`,
+        'provider'
+      );
+    }
+    if (!isFreeOpenRouterModel(found)) {
+      return adapterFailure(
+        spec,
+        'paid_model_blocked',
+        `Model "${spec.model}" is not free. PRØTOCOL blocked the paid model.`,
+        'configuration'
+      );
     }
     return {
       ok: true,
       model: spec.model,
-      detail: 'Groq free-tier eligibility depends on the account plan; confirm the explicit model is free on your plan.'
+      detail: 'Explicit free model verified in the OpenRouter model list.'
     };
   }
+};
 
-  // Custom OpenAI-compatible endpoint.
-  if (auto) {
-    return failure(
-      'no_free_model',
-      'Custom providers require an explicit model so PRØTOCOL cannot silently select a paid model.',
-      'configuration'
-    );
+function isKnownGroqFreeModel(model: string): boolean {
+  return (GROQ_FREE_CANDIDATES as readonly string[]).includes(model);
+}
+
+const groqAdapter: ProviderAdapter = {
+  id: 'groq',
+  defaultBaseUrl: GROQ_DEFAULT,
+  baseUrlEnv: 'PROTOCOL_GROQ_BASE_URL',
+  keyEnvName: 'GROQ_API_KEY',
+  async resolveModel({ spec, config, request }) {
+    const models = await listModels(spec, config, request);
+    if (models === null) {
+      return adapterFailure(
+        spec,
+        'error',
+        'Could not retrieve the Groq model list to verify free-tier eligibility and availability.',
+        'provider'
+      );
+    }
+    const available = new Set(models.map((model) => String(model.id ?? '')));
+    if (spec.model === 'auto') {
+      const selected = GROQ_FREE_CANDIDATES.find((candidate) => available.has(candidate));
+      if (!selected) {
+        return adapterFailure(
+          spec,
+          'no_free_model',
+          'No known free-tier Groq model is available on this account.',
+          'provider'
+        );
+      }
+      return {
+        ok: true,
+        model: selected,
+        detail:
+          'Groq free-tier eligibility depends on the account plan; PRØTOCOL selected only a known free-tier candidate.'
+      };
+    }
+    if (!isKnownGroqFreeModel(spec.model)) {
+      return adapterFailure(
+        spec,
+        'paid_model_blocked',
+        `Model "${spec.model}" is not in PRØTOCOL's known free-tier Groq model list. Free-only mode blocks unverified models.`,
+        'configuration'
+      );
+    }
+    if (!available.has(spec.model)) {
+      return adapterFailure(
+        spec,
+        'model_unavailable',
+        `Model "${spec.model}" is not available on this Groq account.`,
+        'provider'
+      );
+    }
+    return {
+      ok: true,
+      model: spec.model,
+      detail: 'Groq explicit free-tier candidate verified against the available model list.'
+    };
   }
-  return { ok: true, model: spec.model };
+};
+
+const customAdapter: ProviderAdapter = {
+  id: 'custom',
+  defaultBaseUrl: '',
+  keyEnvName: 'PROTOCOL_AI_API_KEY',
+  async resolveModel({ spec }) {
+    if (spec.model === 'auto') {
+      return adapterFailure(
+        spec,
+        'no_free_model',
+        'Custom providers require an explicit model so PRØTOCOL cannot silently select a paid model.',
+        'configuration'
+      );
+    }
+    if (!spec.localEndpoint && !spec.freeConfirmed) {
+      return adapterFailure(
+        spec,
+        'unverified_model_blocked',
+        'Custom endpoint is not confirmed as free. Set pull_requests.ai.providers.custom.free_confirmed: true only when the endpoint is known to provide free inference.',
+        'configuration'
+      );
+    }
+    return {
+      ok: true,
+      model: spec.model,
+      detail: spec.localEndpoint
+        ? 'Local custom endpoint selected; no paid hosted provider is used.'
+        : 'Custom endpoint explicitly confirmed free by configuration.'
+    };
+  }
+};
+
+const ADAPTERS: Record<ProviderKind, ProviderAdapter> = {
+  openrouter: openRouterAdapter,
+  groq: groqAdapter,
+  custom: customAdapter
+};
+
+function isLocalBaseUrl(baseUrl: string): boolean {
+  try {
+    const parsed = new URL(baseUrl);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function keyEnvFor(
+  kind: ProviderKind,
+  config: AIConfig,
+  providerApiKeyEnv: string | undefined
+): string {
+  if (providerApiKeyEnv) return providerApiKeyEnv;
+  if (kind === 'openrouter') return 'OPENROUTER_API_KEY';
+  if (kind === 'groq') return 'GROQ_API_KEY';
+  return config.api_key_env ?? 'PROTOCOL_AI_API_KEY';
+}
+
+function resolveOperationConfig(config: AIConfig, operation: AIOperation): AIConfig {
+  const op = config.operations?.[operation] ?? { enabled: true };
+  return {
+    ...config,
+    enabled: config.enabled && op.enabled !== false,
+    ...(op.timeout_ms !== undefined ? { timeout_ms: op.timeout_ms } : {}),
+    ...(op.max_retries !== undefined ? { max_retries: op.max_retries } : {}),
+    ...(op.max_retry_delay_ms !== undefined ? { max_retry_delay_ms: op.max_retry_delay_ms } : {}),
+    ...(op.structured_retries !== undefined ? { structured_retries: op.structured_retries } : {}),
+    ...(op.max_output_tokens !== undefined ? { max_output_tokens: op.max_output_tokens } : {}),
+    ...(op.max_context_chars !== undefined ? { max_context_chars: op.max_context_chars } : {})
+  };
+}
+
+export function isOperationEnabled(config: AIConfig, operation: AIOperation): boolean {
+  return Boolean(config.enabled && (config.operations?.[operation]?.enabled ?? true));
+}
+
+function specsFor(
+  config: AIConfig,
+  operation: AIOperation,
+  apiKeyInput: string | undefined,
+  env: NodeJS.ProcessEnv
+): ProviderSpec[] {
+  const requestedOrder =
+    config.priority.length > 0 ? config.priority : [config.provider, ...config.fallback];
+  const order = [...new Set(requestedOrder)];
+  const opConfig = config.operations?.[operation];
+  return order.map((name, index) => {
+    const isPrimary = index === 0;
+    const kind: ProviderKind = name === 'openrouter' || name === 'groq' ? name : 'custom';
+    const adapter = ADAPTERS[kind];
+    const providerConfig = config.providers?.[name] ?? {};
+    const keyEnvName = keyEnvFor(kind, config, providerConfig.api_key_env);
+    const key = env[keyEnvName] ?? (isPrimary ? apiKeyInput : undefined) ?? '';
+    let baseUrl = adapter.defaultBaseUrl;
+    if (adapter.baseUrlEnv && env[adapter.baseUrlEnv]) {
+      baseUrl = env[adapter.baseUrlEnv]!;
+    }
+    if (isPrimary && config.base_url) baseUrl = config.base_url;
+    if (providerConfig.base_url) baseUrl = providerConfig.base_url;
+    const operationModel = isPrimary ? opConfig?.model : undefined;
+    const model = isPrimary
+      ? operationModel ?? providerConfig.model ?? config.model
+      : providerConfig.model ?? 'auto';
+    return {
+      name,
+      baseUrl: baseUrl.replace(/\/+$/, ''),
+      apiKey: key,
+      model,
+      isPrimary,
+      kind,
+      keyEnvName,
+      enabled: providerConfig.enabled !== false,
+      freeConfirmed: providerConfig.free_confirmed === true,
+      localEndpoint: isLocalBaseUrl(baseUrl),
+      adapter
+    };
+  });
 }
 
 interface ChatAttempt {
   ok: true;
   text: string;
+  attempts: number;
 }
 
 interface ChatFailure {
@@ -380,22 +539,22 @@ async function callChat(input: {
   config: AIConfig;
   system: string;
   user: string;
-  fetchImpl: typeof fetch;
   sleepFn: (ms: number) => Promise<void>;
   logger?: Logger;
+  request: RequestFn;
 }): Promise<ChatAttempt | ChatFailure> {
-  const { spec, model, config, fetchImpl, sleepFn, logger } = input;
+  const { spec, model, config, sleepFn, logger, request } = input;
   const secrets = [spec.apiKey];
   const maxAttempts = config.max_retries + 1;
-  let lastFailure: ChatFailure = {
+  let finalFailure: ChatFailure = {
     ok: false,
     outcome: 'error',
-    detail: 'Request was not attempted.',
-    cause: 'protocol',
+    detail: 'Request retries were exhausted.',
+    cause: 'provider',
     attempts: 0
   };
 
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  attemptLoop: for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const attempts = attempt + 1;
     let body: Record<string, unknown> = {
       model,
@@ -419,8 +578,7 @@ async function callChat(input: {
     for (let formatRetry = 0; formatRetry < 2; formatRetry += 1) {
       try {
         logger?.debug(`AI request provider=${spec.name} model=${model} attempt=${attempts}`);
-        const result = await requestJson(
-          fetchImpl,
+        const result = await request(
           `${spec.baseUrl}/chat/completions`,
           { method: 'POST', headers, body: JSON.stringify(body) },
           config.timeout_ms
@@ -436,9 +594,13 @@ async function callChat(input: {
               attempts
             };
           }
-          return { ok: true, text };
+          return { ok: true, text, attempts };
         }
-        if (result.status === 400 && formatRetry === 0 && /response_format|json_object|json mode/i.test(result.text)) {
+        if (
+          result.status === 400 &&
+          formatRetry === 0 &&
+          /response_format|json_object|json mode/i.test(result.text)
+        ) {
           const { response_format: _ignored, ...withoutFormat } = body;
           body = withoutFormat;
           continue;
@@ -454,15 +616,29 @@ async function callChat(input: {
           };
         }
         if (result.status === 429) {
-          const wait = result.retryAfterMs;
-          const canWait = wait !== undefined && wait <= config.max_retry_delay_ms && attempt < maxAttempts - 1;
-          if (canWait && wait !== undefined) {
-            logger?.debug(`Provider ${spec.name} rate limited; waiting ${wait}ms before retrying.`);
-            await sleepFn(wait);
-            lastFailure = {
+          const retryAfter = result.retryAfterMs;
+          let waitMs: number | undefined;
+          if (retryAfter !== undefined) {
+            if (retryAfter <= config.max_retry_delay_ms && attempt < maxAttempts - 1) {
+              waitMs = retryAfter;
+            }
+          } else if (attempt < maxAttempts - 1) {
+            waitMs = Math.min(500 * 2 ** attempt, config.max_retry_delay_ms);
+          }
+          if (waitMs !== undefined) {
+            logger?.debug(
+              retryAfter !== undefined
+                ? `Provider ${spec.name} rate limited; waiting ${waitMs}ms before retrying.`
+                : `Provider ${spec.name} rate limited; retrying after ${waitMs}ms backoff.`
+            );
+            await sleepFn(waitMs);
+            finalFailure = {
               ok: false,
               outcome: 'rate_limited',
-              detail: `Provider rate limit reached (HTTP 429). Retry-After was ${Math.ceil(wait / 1000)}s.`,
+              detail:
+                retryAfter !== undefined
+                  ? `Provider rate limit reached (HTTP 429). Retry-After was ${Math.ceil(retryAfter / 1000)}s.`
+                  : 'Provider rate limit reached (HTTP 429); retrying after backoff.',
               cause: 'provider',
               attempts
             };
@@ -471,17 +647,19 @@ async function callChat(input: {
           return {
             ok: false,
             outcome: 'rate_limited',
-            detail: wait !== undefined
-              ? `Provider rate limit reached (HTTP 429). Retry-After (${Math.ceil(wait / 1000)}s) exceeds the local wait limit or retries are exhausted.`
-              : `Provider rate limit reached (HTTP 429). No paid upgrade or limit bypass was attempted.${detail ? ` ${detail}` : ''}`,
+            detail:
+              retryAfter !== undefined
+                ? `Provider rate limit reached (HTTP 429). Retry-After (${Math.ceil(retryAfter / 1000)}s) exceeds the local wait limit or retries are exhausted.`
+                : `Provider rate limit reached (HTTP 429). No paid upgrade or limit bypass was attempted.${detail ? ` ${detail}` : ''}`,
             cause: 'provider',
             attempts
           };
         }
         if (result.status >= 500 && attempt < maxAttempts - 1) {
           const delay = Math.min(500 * 2 ** attempt, config.max_retry_delay_ms);
+          logger?.debug(`Provider ${spec.name} returned HTTP ${result.status}; retrying after ${delay}ms.`);
           await sleepFn(delay);
-          lastFailure = {
+          finalFailure = {
             ok: false,
             outcome: 'error',
             detail: `Provider returned HTTP ${result.status}.`,
@@ -500,15 +678,19 @@ async function callChat(input: {
       } catch (error) {
         const aborted = error instanceof ChatHttpError && error.aborted;
         const status = error instanceof ChatHttpError ? error.status : 0;
+        const detail = safeDetail(errorMessage(error), secrets);
         if (attempt < maxAttempts - 1) {
           const delay = Math.min(500 * 2 ** attempt, config.max_retry_delay_ms);
+          logger?.debug(
+            `Provider ${spec.name} request failed (${aborted ? 'timeout' : 'network'}); retrying after ${delay}ms.`
+          );
           await sleepFn(delay);
-          lastFailure = {
+          finalFailure = {
             ok: false,
             outcome: aborted ? 'timeout' : 'error',
             detail: aborted
               ? `Request timed out after ${config.timeout_ms}ms.`
-              : `Provider request failed: ${safeDetail(errorMessage(error), secrets)}`,
+              : `Provider request failed: ${detail}`,
             cause: 'provider',
             attempts
           };
@@ -519,153 +701,329 @@ async function callChat(input: {
           outcome: aborted ? 'timeout' : 'error',
           detail: aborted
             ? `Request timed out after ${config.timeout_ms}ms.`
-            : `Provider request failed (${status || 'network'}): ${safeDetail(errorMessage(error), secrets)}`,
+            : `Provider request failed (${status || 'network'}): ${detail}`,
           cause: 'provider',
           attempts
         };
       }
     }
+    if (attempt === maxAttempts - 1) break attemptLoop;
   }
 
-  return lastFailure;
+  return finalFailure;
+}
+
+function truncatePrompt(user: string, maxChars: number): string {
+  if (user.length <= maxChars) return user;
+  return truncate(user, maxChars, '\n…[context truncated to the configured AI context limit]');
+}
+
+interface CachedResult {
+  value: unknown;
+  provider: string;
+  model: string;
+  expiresAt: number;
+}
+
+interface ProviderHealth {
+  outcome: ProviderStatus['outcome'];
+  detail: string;
+  reason: ProviderStatus['cause'];
 }
 
 /**
- * Sends one structured-output request through the configured providers in
- * order. Rate limits and outages cause a fallback; paid models are never
- * selected silently. The returned status explains every provider decision.
+ * Central provider manager for all AI-assisted PRØTOCOL operations.
+ *
+ * It owns provider order, free-only model verification, retries, fallback,
+ * per-run provider health, bounded concurrency, and safe result caching.
+ * Review, issue classification, and repository intelligence call this manager
+ * through completeStructured() and never select or call providers directly.
  */
-export async function completeStructured<T>(options: CompleteOptions<T>): Promise<AICompletion<T>> {
-  const { config } = options;
-  if (!config.enabled) {
-    return {
-      ok: false,
-      status: {
-        enabled: false,
-        used: false,
-        detail: 'AI review is disabled in configuration.',
-        providers: []
-      }
-    };
+export class AIProviderManager {
+  private readonly health = new Map<string, ProviderHealth>();
+  private readonly cache = new Map<string, CachedResult>();
+  private activeRequests = 0;
+  private waiters: Array<() => void> = [];
+
+  constructor(private readonly defaults: ProviderManagerOptions = {}) {}
+
+  providerHealth(): Record<string, ProviderHealth> {
+    return Object.fromEntries(this.health.entries());
   }
 
-  const env = options.env ?? process.env;
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const sleepFn = options.sleepFn ?? defaultSleep;
-  const specs = specsFor(config, options.apiKeyInput, env);
-  const statuses: ProviderStatus[] = [];
-
-  for (const spec of specs) {
-    if (!spec.apiKey) {
-      statuses.push({
-        provider: spec.name,
-        outcome: 'missing_api_key',
-        detail: `No API key found. Set ${spec.keyEnvName} or pass the ai_api_key input.`,
-        cause: 'configuration'
-      });
-      continue;
+  private async acquireSlot(limit: number): Promise<void> {
+    if (this.activeRequests < limit) {
+      this.activeRequests += 1;
+      return;
     }
-    if (!spec.baseUrl) {
-      statuses.push({
-        provider: spec.name,
-        outcome: 'error',
-        detail: 'No base URL is configured for this custom provider.',
-        cause: 'configuration'
+    await new Promise<void>((resolve) => {
+      this.waiters.push(() => {
+        this.activeRequests += 1;
+        resolve();
       });
-      continue;
-    }
+    });
+  }
 
-    const resolved = await resolveModel(spec, config, fetchImpl);
-    if (!resolved.ok) {
-      statuses.push(resolved.status);
-      continue;
-    }
+  private releaseSlot(): void {
+    this.activeRequests = Math.max(0, this.activeRequests - 1);
+    const next = this.waiters.shift();
+    if (next) next();
+  }
 
-    let lastOutcome: ProviderStatus | null = null;
-    let attemptTotal = 0;
-    for (let structuredAttempt = 0; structuredAttempt <= config.structured_retries; structuredAttempt += 1) {
-      const user =
-        structuredAttempt === 0
-          ? options.user
-          : `${options.user}\n\nYour previous answer was rejected by the output validator. Error: ${lastOutcome?.detail ?? 'invalid output'}\nReturn only a corrected JSON object that matches the schema. Do not add prose or code fences.`;
-      const chat = await callChat({
-        spec,
-        model: resolved.model,
-        config,
-        system: options.system,
-        user,
-        fetchImpl,
-        sleepFn,
-        logger: options.logger
-      });
-      attemptTotal += chat.ok ? 1 : chat.attempts;
-      if (!chat.ok) {
-        statuses.push({
-          provider: spec.name,
-          model: resolved.model,
-          outcome: chat.outcome,
-          detail: chat.detail,
-          attempts: chat.attempts,
-          cause: chat.cause
-        });
-        if (chat.outcome === 'rate_limited' || chat.outcome === 'error' || chat.outcome === 'timeout' || chat.cause === 'configuration') {
-          lastOutcome = null;
-          break;
+  private async withSlot<T>(limit: number, work: () => Promise<T>): Promise<T> {
+    await this.acquireSlot(limit);
+    try {
+      return await work();
+    } finally {
+      this.releaseSlot();
+    }
+  }
+
+  private markHealth(spec: ProviderSpec, outcome: ProviderStatus['outcome'], detail: string, cause: ProviderStatus['cause']): void {
+    this.health.set(spec.name, { outcome, detail, reason: cause });
+  }
+
+  private pruneCache(now: number, maxEntries: number): void {
+    for (const [key, entry] of this.cache) {
+      if (entry.expiresAt <= now) this.cache.delete(key);
+    }
+    while (this.cache.size > maxEntries) {
+      const oldest = this.cache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
+  }
+
+  async complete<T>(options: CompleteOptions<T>): Promise<AICompletion<T>> {
+    const operation = options.operation ?? 'review';
+    const config = resolveOperationConfig(options.config, operation);
+    const env = options.env ?? this.defaults.env ?? process.env;
+    const fetchImpl = options.fetchImpl ?? this.defaults.fetchImpl ?? fetch;
+    const sleepFn = options.sleepFn ?? this.defaults.sleepFn ?? defaultSleep;
+    const logger = options.logger ?? this.defaults.logger;
+    const apiKeyInput = options.apiKeyInput ?? this.defaults.apiKeyInput;
+
+    if (!config.enabled) {
+      return {
+        ok: false,
+        status: {
+          enabled: false,
+          used: false,
+          detail: `AI ${operation} is disabled in configuration.`,
+          providers: []
         }
-        lastOutcome = null;
-        break;
-      }
+      };
+    }
 
-      try {
-        const parsed = extractJsonObject(chat.text);
-        const value = options.validate(parsed);
-        statuses.push({
-          provider: spec.name,
-          model: resolved.model,
-          outcome: 'success',
-          ...(resolved.detail ? { detail: resolved.detail } : {}),
-          attempts: attemptTotal,
-          cause: 'provider'
-        });
+    const userPrompt = truncatePrompt(options.user, config.max_context_chars);
+    const configSignature = sha256(
+      JSON.stringify({
+        operation,
+        priority: config.priority,
+        provider: config.provider,
+        model: config.model,
+        providers: config.providers,
+        operationConfig: config.operations?.[operation] ?? {},
+        fallback_behavior: config.fallback_behavior
+      })
+    );
+    const cacheKey = sha256(
+      `${operation}\0${options.system}\0${userPrompt}\0${options.cacheKey ?? ''}\0${configSignature}`
+    );
+    const now = Date.now();
+    if (config.cache.enabled && config.cache.ttl_ms > 0) {
+      this.pruneCache(now, config.cache.max_entries);
+      const cached = this.cache.get(cacheKey);
+      if (cached && cached.expiresAt > now) {
         return {
           ok: true,
-          value,
-          provider: spec.name,
-          model: resolved.model,
+          value: cached.value as T,
+          provider: cached.provider,
+          model: cached.model,
+          cached: true,
           status: {
             enabled: true,
             used: true,
-            ...(resolved.detail ? { detail: resolved.detail } : {}),
-            providers: statuses
+            detail: 'Cached validated AI result reused for an identical request in this workflow run.',
+            providers: [
+              {
+                provider: cached.provider,
+                model: cached.model,
+                outcome: 'success',
+                detail: 'Cached result reused for an identical request in this workflow run.',
+                attempts: 0,
+                cause: 'provider'
+              }
+            ]
           }
         };
-      } catch (error) {
-        const validationMessage = safeDetail(errorMessage(error), [spec.apiKey]);
-        statuses.push({
-          provider: spec.name,
-          model: resolved.model,
-          outcome: 'invalid_response',
-          detail: `Structured output validation failed: ${validationMessage}`,
-          attempts: attemptTotal,
-          cause: 'protocol'
-        });
-        lastOutcome = statuses[statuses.length - 1] ?? null;
-        if (structuredAttempt < config.structured_retries) continue;
       }
     }
-    if (lastOutcome) continue;
-  }
 
-  return {
-    ok: false,
-    status: {
-      enabled: true,
-      used: false,
-      detail:
-        'No configured AI provider produced a valid response. Deterministic analysis and checks still ran. Provider rate limits, outages, model availability, and account policies are outside PRØTOCOL\'s control.',
-      providers: statuses
+    const request: RequestFn = (url, init, timeoutMs) =>
+      this.withSlot(config.max_concurrency, () => requestJson(fetchImpl, url, init, timeoutMs));
+    const specs = specsFor(config, operation, apiKeyInput, env);
+    const statuses: ProviderStatus[] = [];
+
+    for (const spec of specs) {
+      if (!spec.enabled) {
+        statuses.push({
+          provider: spec.name,
+          outcome: 'not_attempted',
+          detail: 'Provider is disabled in configuration.',
+          cause: 'configuration'
+        });
+        continue;
+      }
+      const priorHealth = this.health.get(spec.name);
+      if (priorHealth) {
+        statuses.push({
+          provider: spec.name,
+          outcome: 'not_attempted',
+          detail: `Skipped because this provider failed earlier in this workflow run (${priorHealth.outcome}).`,
+          cause: priorHealth.reason
+        });
+        continue;
+      }
+      if (!spec.apiKey) {
+        const detail = `No API key found. Set ${spec.keyEnvName} or pass the ai_api_key input for the primary provider.`;
+        statuses.push({ provider: spec.name, outcome: 'missing_api_key', detail, cause: 'configuration' });
+        this.markHealth(spec, 'missing_api_key', detail, 'configuration');
+        if (config.fallback_behavior === 'fail') break;
+        continue;
+      }
+      if (!spec.baseUrl) {
+        const detail = 'No base URL is configured for this provider.';
+        statuses.push({ provider: spec.name, outcome: 'error', detail, cause: 'configuration' });
+        this.markHealth(spec, 'error', detail, 'configuration');
+        if (config.fallback_behavior === 'fail') break;
+        continue;
+      }
+
+      const resolved = await spec.adapter.resolveModel({ spec, config, request });
+      if (!resolved.ok) {
+        statuses.push(resolved.status);
+        this.markHealth(spec, resolved.status.outcome, String(resolved.status.detail ?? ''), resolved.status.cause);
+        if (config.fallback_behavior === 'fail') break;
+        continue;
+      }
+
+      let lastInvalid: ProviderStatus | null = null;
+      let attemptTotal = 0;
+      let providerFailed = false;
+      for (
+        let structuredAttempt = 0;
+        structuredAttempt <= config.structured_retries;
+        structuredAttempt += 1
+      ) {
+        const user =
+          structuredAttempt === 0
+            ? userPrompt
+            : `${userPrompt}\n\nYour previous answer was rejected by the output validator. Error: ${lastInvalid?.detail ?? 'invalid output'}\nReturn only a corrected JSON object that matches the schema. Do not add prose or code fences.`;
+        const chat = await callChat({
+          spec,
+          model: resolved.model,
+          config,
+          system: options.system,
+          user,
+          sleepFn,
+          logger,
+          request
+        });
+        attemptTotal += chat.attempts;
+        if (!chat.ok) {
+          const status: ProviderStatus = {
+            provider: spec.name,
+            model: resolved.model,
+            outcome: chat.outcome,
+            detail: chat.detail,
+            attempts: chat.attempts,
+            cause: chat.cause
+          };
+          statuses.push(status);
+          this.markHealth(spec, chat.outcome, chat.detail, chat.cause);
+          providerFailed = true;
+          break;
+        }
+        try {
+          const parsed = extractJsonObject(chat.text);
+          const value = options.validate(parsed);
+          const success: ProviderStatus = {
+            provider: spec.name,
+            model: resolved.model,
+            outcome: 'success',
+            ...(resolved.detail ? { detail: resolved.detail } : {}),
+            attempts: attemptTotal,
+            cause: 'provider'
+          };
+          statuses.push(success);
+          if (config.cache.enabled && config.cache.ttl_ms > 0) {
+            this.pruneCache(now, config.cache.max_entries - 1);
+            this.cache.set(cacheKey, {
+              value,
+              provider: spec.name,
+              model: resolved.model,
+              expiresAt: now + config.cache.ttl_ms
+            });
+          }
+          return {
+            ok: true,
+            value,
+            provider: spec.name,
+            model: resolved.model,
+            status: {
+              enabled: true,
+              used: true,
+              ...(resolved.detail ? { detail: resolved.detail } : {}),
+              providers: statuses
+            }
+          };
+        } catch (error) {
+          const validationMessage = safeDetail(errorMessage(error), [spec.apiKey]);
+          const status: ProviderStatus = {
+            provider: spec.name,
+            model: resolved.model,
+            outcome: 'invalid_response',
+            detail: `Structured output validation failed: ${validationMessage}`,
+            attempts: attemptTotal,
+            cause: 'protocol'
+          };
+          statuses.push(status);
+          lastInvalid = status;
+          if (structuredAttempt < config.structured_retries) continue;
+          this.markHealth(spec, 'invalid_response', status.detail ?? 'Invalid structured output.', 'protocol');
+          providerFailed = true;
+        }
+      }
+      if (providerFailed && config.fallback_behavior === 'fail') break;
     }
-  };
+
+    return {
+      ok: false,
+      status: {
+        enabled: true,
+        used: false,
+        detail:
+          "No configured free AI provider produced a valid response. Deterministic analysis and checks still ran. Provider rate limits, outages, model availability, and account policies are outside PRØTOCOL's control.",
+        providers: statuses
+      }
+    };
+  }
+}
+
+/**
+ * Backward-compatible one-shot helper. Callers that perform more than one AI
+ * request in a run should share an AIProviderManager instance.
+ */
+export async function completeStructured<T>(options: CompleteOptions<T>): Promise<AICompletion<T>> {
+  const manager = new AIProviderManager({
+    ...(options.env ? { env: options.env } : {}),
+    ...(options.apiKeyInput ? { apiKeyInput: options.apiKeyInput } : {}),
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+    ...(options.logger ? { logger: options.logger } : {})
+  });
+  return manager.complete(options);
 }
 
 export function describeAIStatus(status: AIStatus): string {

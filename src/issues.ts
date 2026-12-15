@@ -5,6 +5,7 @@ import { isBroadLabel } from './config.js';
 import type { GitHubClient } from './github.js';
 import type { Logger } from './logger.js';
 import { runIssueClassification } from './ai/classify.js';
+import type { AIProviderManager } from './ai/provider.js';
 import {
   findIssueMarker,
   formatIssueClassificationComment
@@ -37,6 +38,7 @@ export interface RunIssuesOptions {
   fetchImpl?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
   now?: Date;
+  aiManager?: AIProviderManager;
 }
 
 export interface IssueReactionResult {
@@ -315,7 +317,8 @@ export async function runIssueIntelligence(options: RunIssuesOptions): Promise<R
     ...(options.env ? { env: options.env } : {}),
     logger,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-    ...(options.sleepFn ? { sleepFn: options.sleepFn } : {})
+    ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+    ...(options.aiManager ? { aiManager: options.aiManager } : {})
   });
 
   if (!classification.result) {

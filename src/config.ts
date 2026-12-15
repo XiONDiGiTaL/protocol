@@ -16,18 +16,48 @@ export class ConfigError extends Error {
   }
 }
 
+export type AIOperationName = 'review' | 'issues' | 'intelligence';
+
+export interface AIOperationConfig {
+  enabled: boolean;
+  model?: string;
+  timeout_ms?: number;
+  max_retries?: number;
+  max_retry_delay_ms?: number;
+  structured_retries?: number;
+  max_output_tokens?: number;
+  max_context_chars?: number;
+}
+
+export interface AIProviderConfig {
+  enabled?: boolean;
+  model?: string;
+  base_url?: string;
+  api_key_env?: string;
+  free_confirmed?: boolean;
+}
+
 export interface AIConfig {
   enabled: boolean;
   provider: string;
   model: string;
+  /** Legacy flag kept for schema compatibility. Paid models are always blocked. */
   allow_paid_models: boolean;
+  free_only: boolean;
+  priority: string[];
   fallback: string[];
+  providers: Record<string, AIProviderConfig>;
   timeout_ms: number;
   max_retries: number;
   max_retry_delay_ms: number;
   structured_retries: number;
   min_confidence: number;
   max_output_tokens: number;
+  max_context_chars: number;
+  max_concurrency: number;
+  cache: { enabled: boolean; ttl_ms: number; max_entries: number };
+  fallback_behavior: 'next_provider' | 'fail';
+  operations: Record<AIOperationName, AIOperationConfig>;
   base_url?: string;
   api_key_env?: string;
 }
@@ -171,13 +201,25 @@ export function defaultConfig(): ProtocolConfig {
         provider: 'openrouter',
         model: 'auto',
         allow_paid_models: false,
+        free_only: true,
+        priority: ['openrouter', 'groq'],
         fallback: ['groq'],
+        providers: {},
         timeout_ms: 45_000,
         max_retries: 2,
         max_retry_delay_ms: 5_000,
         structured_retries: 1,
         min_confidence: 0.6,
-        max_output_tokens: 4_000
+        max_output_tokens: 4_000,
+        max_context_chars: 60_000,
+        max_concurrency: 2,
+        cache: { enabled: true, ttl_ms: 300_000, max_entries: 50 },
+        fallback_behavior: 'next_provider',
+        operations: {
+          review: { enabled: true },
+          issues: { enabled: true },
+          intelligence: { enabled: true }
+        }
       }
     },
     issues: {
@@ -558,7 +600,15 @@ export function validateConfig(raw: unknown): ProtocolConfig {
       'min_confidence',
       'max_output_tokens',
       'base_url',
-      'api_key_env'
+      'api_key_env',
+      'free_only',
+      'priority',
+      'providers',
+      'max_context_chars',
+      'max_concurrency',
+      'cache',
+      'fallback_behavior',
+      'operations'
     ],
     'pull_requests.ai'
   );
@@ -570,16 +620,66 @@ export function validateConfig(raw: unknown): ProtocolConfig {
     PROVIDERS
   );
   config.pull_requests.ai.model = stringAt(ai.model, 'pull_requests.ai.model', 'auto', /^[A-Za-z0-9._:/@-]+$/);
-  config.pull_requests.ai.allow_paid_models = booleanAt(
-    ai.allow_paid_models,
-    'pull_requests.ai.allow_paid_models',
-    false
-  );
+  if (ai.allow_paid_models !== undefined) {
+    if (booleanAt(ai.allow_paid_models, 'pull_requests.ai.allow_paid_models', false)) {
+      fail(
+        'pull_requests.ai.allow_paid_models',
+        'must be false; paid models are blocked by the mandatory free-only inference policy'
+      );
+    }
+  }
+  config.pull_requests.ai.allow_paid_models = false;
+  if (ai.free_only !== undefined && ai.free_only !== true) {
+    fail('pull_requests.ai.free_only', 'must be true; free-only inference enforcement cannot be disabled');
+  }
+  config.pull_requests.ai.free_only = true;
   const fallback = configStringArray(ai.fallback, 'pull_requests.ai.fallback', ['groq']);
   if (fallback.some((item) => !PROVIDERS.includes(item as (typeof PROVIDERS)[number]))) {
     fail('pull_requests.ai.fallback', `must contain only: ${PROVIDERS.join(', ')}`);
   }
   config.pull_requests.ai.fallback = fallback.filter((item) => item !== config.pull_requests.ai.provider);
+  if (ai.priority !== undefined) {
+    const priority = configStringArray(ai.priority, 'pull_requests.ai.priority', []);
+    if (priority.length === 0) fail('pull_requests.ai.priority', 'must list at least one provider');
+    if (priority.some((item) => !PROVIDERS.includes(item as (typeof PROVIDERS)[number]))) {
+      fail('pull_requests.ai.priority', `must contain only: ${PROVIDERS.join(', ')}`);
+    }
+    config.pull_requests.ai.priority = priority;
+  } else {
+    config.pull_requests.ai.priority = [config.pull_requests.ai.provider, ...config.pull_requests.ai.fallback];
+  }
+
+  const providerSettings = section(ai.providers, 'pull_requests.ai.providers');
+  rejectUnknown(providerSettings, [...PROVIDERS], 'pull_requests.ai.providers');
+  config.pull_requests.ai.providers = {};
+  for (const name of PROVIDERS) {
+    const rawProvider = providerSettings[name];
+    if (rawProvider === undefined) continue;
+    const path = `pull_requests.ai.providers.${name}`;
+    const settings = section(rawProvider, path);
+    rejectUnknown(settings, ['enabled', 'model', 'base_url', 'api_key_env', 'free_confirmed'], path);
+    const parsed: AIProviderConfig = {
+      enabled: booleanAt(settings.enabled, `${path}.enabled`, true)
+    };
+    if (settings.model !== undefined) {
+      parsed.model = stringAt(settings.model, `${path}.model`, 'auto', /^[A-Za-z0-9._:/@-]+$/);
+    }
+    if (settings.base_url !== undefined) {
+      parsed.base_url = validateBaseUrl(settings.base_url, `${path}.base_url`);
+    }
+    if (settings.api_key_env !== undefined) {
+      parsed.api_key_env = stringAt(
+        settings.api_key_env,
+        `${path}.api_key_env`,
+        'PROTOCOL_AI_API_KEY',
+        /^[A-Z][A-Z0-9_]{2,63}$/
+      );
+    }
+    if (settings.free_confirmed !== undefined) {
+      parsed.free_confirmed = booleanAt(settings.free_confirmed, `${path}.free_confirmed`, false);
+    }
+    config.pull_requests.ai.providers[name] = parsed;
+  }
   config.pull_requests.ai.timeout_ms = numberAt(
     ai.timeout_ms,
     'pull_requests.ai.timeout_ms',
@@ -637,7 +737,133 @@ export function validateConfig(raw: unknown): ProtocolConfig {
       /^[A-Z][A-Z0-9_]{2,63}$/
     );
   }
-  if (config.pull_requests.ai.provider === 'custom' && !config.pull_requests.ai.base_url) {
+  config.pull_requests.ai.max_context_chars = numberAt(
+    ai.max_context_chars,
+    'pull_requests.ai.max_context_chars',
+    60_000,
+    2_000,
+    400_000,
+    true
+  );
+  config.pull_requests.ai.max_concurrency = numberAt(
+    ai.max_concurrency,
+    'pull_requests.ai.max_concurrency',
+    2,
+    1,
+    10,
+    true
+  );
+  const cache = section(ai.cache, 'pull_requests.ai.cache');
+  rejectUnknown(cache, ['enabled', 'ttl_ms', 'max_entries'], 'pull_requests.ai.cache');
+  config.pull_requests.ai.cache.enabled = booleanAt(
+    cache.enabled,
+    'pull_requests.ai.cache.enabled',
+    true
+  );
+  config.pull_requests.ai.cache.ttl_ms = numberAt(
+    cache.ttl_ms,
+    'pull_requests.ai.cache.ttl_ms',
+    300_000,
+    0,
+    3_600_000,
+    true
+  );
+  config.pull_requests.ai.cache.max_entries = numberAt(
+    cache.max_entries,
+    'pull_requests.ai.cache.max_entries',
+    50,
+    1,
+    500,
+    true
+  );
+  config.pull_requests.ai.fallback_behavior = enumAt(
+    ai.fallback_behavior,
+    'pull_requests.ai.fallback_behavior',
+    'next_provider',
+    ['next_provider', 'fail']
+  );
+
+  const operations = section(ai.operations, 'pull_requests.ai.operations');
+  rejectUnknown(operations, ['review', 'issues', 'intelligence'], 'pull_requests.ai.operations');
+  for (const operationName of ['review', 'issues', 'intelligence'] as const) {
+    const path = `pull_requests.ai.operations.${operationName}`;
+    const rawOperation = operations[operationName];
+    if (rawOperation === undefined) continue;
+    const op = section(rawOperation, path);
+    rejectUnknown(
+      op,
+      [
+        'enabled',
+        'model',
+        'timeout_ms',
+        'max_retries',
+        'max_retry_delay_ms',
+        'structured_retries',
+        'max_output_tokens',
+        'max_context_chars'
+      ],
+      path
+    );
+    const parsed: AIOperationConfig = {
+      enabled: booleanAt(op.enabled, `${path}.enabled`, true)
+    };
+    if (op.model !== undefined) {
+      parsed.model = stringAt(op.model, `${path}.model`, 'auto', /^[A-Za-z0-9._:/@-]+$/);
+    }
+    if (op.timeout_ms !== undefined) {
+      parsed.timeout_ms = numberAt(op.timeout_ms, `${path}.timeout_ms`, 45_000, 1_000, 300_000, true);
+    }
+    if (op.max_retries !== undefined) {
+      parsed.max_retries = numberAt(op.max_retries, `${path}.max_retries`, 2, 0, 5, true);
+    }
+    if (op.max_retry_delay_ms !== undefined) {
+      parsed.max_retry_delay_ms = numberAt(
+        op.max_retry_delay_ms,
+        `${path}.max_retry_delay_ms`,
+        5_000,
+        0,
+        60_000,
+        true
+      );
+    }
+    if (op.structured_retries !== undefined) {
+      parsed.structured_retries = numberAt(
+        op.structured_retries,
+        `${path}.structured_retries`,
+        1,
+        0,
+        3,
+        true
+      );
+    }
+    if (op.max_output_tokens !== undefined) {
+      parsed.max_output_tokens = numberAt(
+        op.max_output_tokens,
+        `${path}.max_output_tokens`,
+        4_000,
+        256,
+        32_000,
+        true
+      );
+    }
+    if (op.max_context_chars !== undefined) {
+      parsed.max_context_chars = numberAt(
+        op.max_context_chars,
+        `${path}.max_context_chars`,
+        60_000,
+        2_000,
+        400_000,
+        true
+      );
+    }
+    config.pull_requests.ai.operations[operationName] = parsed;
+  }
+
+  if (
+    config.pull_requests.ai.provider === 'custom' &&
+    !config.pull_requests.ai.base_url &&
+    !config.pull_requests.ai.providers.custom?.base_url
+  ) {
     fail('pull_requests.ai.base_url', 'is required when provider is custom');
   }
 

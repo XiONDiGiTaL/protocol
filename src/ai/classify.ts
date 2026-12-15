@@ -6,7 +6,7 @@ import {
   sanitizeModelText,
   truncate
 } from '../util.js';
-import { completeStructured } from './provider.js';
+import { AIProviderManager, completeStructured } from './provider.js';
 
 export interface ExistingLabelForPrompt {
   name: string;
@@ -126,6 +126,7 @@ export async function runIssueClassification(input: {
   logger?: Parameters<typeof completeStructured>[0]['logger'];
   fetchImpl?: typeof fetch;
   sleepFn?: (ms: number) => Promise<void>;
+  aiManager?: AIProviderManager;
 }): Promise<{ result: IssueClassificationResult | null; status: AIStatus }> {
   const prompt = buildClassificationPrompt({
     issue: input.issue,
@@ -134,16 +135,20 @@ export async function runIssueClassification(input: {
     maxIssueChars: input.config.issues.classification.max_issue_chars,
     allowCreateMissing: input.config.issues.classification.create_missing_labels
   });
-  const completion = await completeStructured({
+  const request = {
     config: input.config.pull_requests.ai,
-    apiKeyInput: input.apiKeyInput,
-    env: input.env,
+    operation: 'issues' as const,
     system: prompt.system,
     user: prompt.user,
     validate: validateClassificationOutput,
-    logger: input.logger,
-    fetchImpl: input.fetchImpl,
-    sleepFn: input.sleepFn
-  });
+    ...(input.apiKeyInput !== undefined ? { apiKeyInput: input.apiKeyInput } : {}),
+    ...(input.env ? { env: input.env } : {}),
+    ...(input.logger ? { logger: input.logger } : {}),
+    ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}),
+    ...(input.sleepFn ? { sleepFn: input.sleepFn } : {})
+  };
+  const completion = input.aiManager
+    ? await input.aiManager.complete(request)
+    : await completeStructured(request);
   return { result: completion.ok ? completion.value ?? null : null, status: completion.status };
 }

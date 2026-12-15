@@ -68,6 +68,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Review policies** — Included. Supports `comment`, `approve_when_clean`, and `request_changes`, with a safe fallback to `COMMENT` if GitHub rejects a policy event. `reactions.review_decisions` adds explicit comment-only, approve-when-clean, and high-severity request-changes controls without duplicating decisions for the same commit or approving PRØTOCOL's own PRs.
 - **Review reactions and persistent summary** — Included. Keeps one PRØTOCOL summary comment with a ✅/❌/⚠️ status badge, adds an in-progress 👀 reaction, then replaces only PRØTOCOL's own previous reaction with the final status. Human reactions are never modified. GitHub's API has only eight native reaction contents, so semantic aliases map to supported reactions as documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions).
 - **AI review suggestions** — Optional (`pull_requests.ai.enabled`). AI findings are clearly labeled as unconfirmed suggestions and validated against the diff before posting.
+- **Free AI inference engine** — Included. A central provider manager routes PR review, inline finding explanations, issue classification, and repository intelligence through free hosted providers. OpenRouter (`openrouter/free` or discovered free models) and Groq (known free-tier candidates) are supported, with strict free-only enforcement, provider priority, provider-specific and per-operation models, bounded retries and backoff, timeouts, provider health tracking, safe result caching, and bounded concurrency. Paid models are blocked and no GitHub Models dependency exists.
 - **False-positive fingerprints** — Optional. Suppress known findings through `false_positive_fingerprints` without removing their history.
 - **Existing checks** — Included. Reads existing check runs on the pull request commit and reports their status. PRØTOCOL does not execute repository test scripts or other untrusted PR code.
 
@@ -95,6 +96,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Regression visibility** — Included. Reports regressions recorded in PRØTOCOL review history.
 - **Downloadable intelligence reports** — Included. Writes `.protocol-state/protocol-report.md` and a step summary. The workflow templates upload it as the `protocol-intelligence-report` artifact.
 - **Dedicated report issue** — Optional (`publish_report: true`). Creates or updates one dedicated report issue. No other existing issue is modified.
+- **AI insights** — Optional (routed through the free AI provider manager when `pull_requests.ai.enabled` and `operations.intelligence.enabled` are true). Adds clearly labeled, unconfirmed advisory insights to the report; deterministic intelligence remains complete when AI is unavailable.
 - **Evidence boundary** — Included behavior. Patterns are labeled as potential patterns, not confirmed root causes.
 
 ## Architecture
@@ -113,8 +115,9 @@ flowchart LR
     API --> OUT["Review comments, reactions and check runs<br/>Issue labels<br/>Repository reports"]
 
     PRI --> DET["Deterministic checks<br/>secrets · patterns · Semgrep · OSV"]
-    PRI -.->|optional AI review| AI["AI inference<br/>OpenRouter · Groq · custom"]
+    PRI -.->|optional free AI review| AI["Free AI Provider Manager<br/>OpenRouter · Groq · confirmed custom"]
     ISS -.->|required for labels| AI
+    RPI -.->|optional free AI insights| AI
 ```
 
 The three subsystems are independent:
@@ -128,6 +131,7 @@ Key design points:
 - Pull request configuration is always loaded from the **base commit**, never the pull request head, so a PR cannot change the policy that reviews it.
 - Review state lives in a compressed hidden marker in the latest PRØTOCOL review body. PRØTOCOL keeps a persistent PR summary comment marked with `<!-- protocol:pr-summary:v1 -->` for its status reaction and summary; issue classification uses a hidden marker in its comment plus a best-effort local state file.
 - Reactions are best-effort visual indicators: PRØTOCOL only adds or removes its own reactions, human reactions are untouched, and reaction failures do not block reviews or issue classification.
+- All AI-assisted operations go through one provider manager. Free-only enforcement is always on: paid models and unverified models fail closed, provider quota and model availability are controlled by providers, and static analysis never depends on AI.
 - PR workflows never check out or execute pull request code. The action reads repository data through GitHub APIs.
 - The default workflow trigger is `pull_request` for same-repository branches. See [Workflow installation and GitHub event policy](docs/WORKFLOWS.md) for the optional fork-review lane.
 
@@ -297,9 +301,35 @@ pull_requests:
     enabled: true
     provider: openrouter         # openrouter | groq | custom
     model: auto
-    allow_paid_models: false
-    fallback:
-      - groq
+    free_only: true
+    priority: [openrouter, groq]
+    providers:
+      openrouter:
+        enabled: true
+        model: openrouter/free
+      groq:
+        enabled: true
+        model: auto
+    fallback: [groq]
+    fallback_behavior: next_provider  # next_provider | fail
+    timeout_ms: 45000
+    max_retries: 2
+    max_retry_delay_ms: 5000
+    structured_retries: 1
+    max_output_tokens: 4000
+    max_context_chars: 60000
+    max_concurrency: 2
+    cache:
+      enabled: true
+      ttl_ms: 300000
+      max_entries: 50
+    operations:
+      review:
+        enabled: true
+      issues:
+        enabled: true
+      intelligence:
+        enabled: true
 
 issues:
   enabled: true
@@ -349,30 +379,30 @@ Main settings:
 | --- | --- |
 | `general` | Global enable switch and log level (`debug`, `info`, `warn`, `error`). |
 | `pull_requests.review` | Review categories, minimum severity, duplicate suppression, false-positive fingerprints, policy, check threshold, inline comment limit, context budgets, and static check toggles. |
-| `pull_requests.ai` | Provider, model, paid-model opt-in, fallback providers, timeout, retries, structured-output retries, confidence floor, output tokens, and custom endpoint settings. |
+| `pull_requests.ai` | Shared free AI provider manager settings: enable switch, provider order (`priority` or legacy `provider`/`fallback`), provider-specific models (`providers`), locked `free_only`, retry/timeout/backoff and structured-output limits, context and token limits, concurrency, cache, fallback behavior, and per-operation settings (`operations.review`, `operations.issues`, `operations.intelligence`). `allow_paid_models: true` is rejected. |
 | `issues` | Enable switch; classification thresholds (`minimum_confidence`, `medium_confidence`), multi-label and missing-label behavior, optional comment, and label descriptions/broad flags. `triggers` accepts only `[opened]`; `existing_issues.modify`, `backfill`, and `reclassify` must remain `false`. |
 | `reactions` | PR summary comment and reaction toggles and mappings, independent issue reactions, and native review-decision mode (`comment_only` by default). Semantic aliases (`white_check_mark`, `x`, `warning`, `mag`) map to GitHub-supported reaction contents; see [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions). |
 | `repository_intelligence` | Recurring issue/review detection, lookback window, scan limits, similarity threshold, and optional dedicated report issue. |
 | `security` | Must remain `least_privilege: true`, `validate_inputs: true`, and `protect_secrets: true`; these cannot be disabled. |
 
-Optional settings not shown above include `false_positive_fingerprints`, `request_changes_on`, static tool controls (`secret_scan`, `pattern_scan`, `semgrep`, `dependency_scan`, `include_existing_checks`), `max_context_files`, `context_char_budget`, AI timing and retry limits, `issues.triggers` stability locks, issue age and size limits, and intelligence scan limits. Supplying `issues.labels` replaces the default label map. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the complete reference, defaults, and ranges.
+Optional settings not shown above include `false_positive_fingerprints`, `request_changes_on`, static tool controls (`secret_scan`, `pattern_scan`, `semgrep`, `dependency_scan`, `include_existing_checks`), `max_context_files`, `context_char_budget`, per-operation model/timeout/retry/context overrides under `pull_requests.ai.operations`, `issues.triggers` stability locks, issue age and size limits, and intelligence scan limits. Supplying `issues.labels` replaces the default label map. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for the complete reference, defaults, and ranges.
 
 ## AI providers
 
-AI is optional for PR review and required for issue classification. Deterministic checks never depend on it.
+AI is optional for PR review and repository intelligence, and required for issue classification. Deterministic checks never depend on it. All operations use one free-only provider manager.
 
-| Provider | `model: auto` behavior | Key environment variable | Notes |
+| Provider | Free model behavior | Key environment variable | Notes |
 | --- | --- | --- | --- |
-| `openrouter` | Fetches `/models` and selects a zero-price model or a model ending in `:free`. | `OPENROUTER_API_KEY` | A non-free explicit model is blocked unless `allow_paid_models: true`. If the model list is unavailable, an unverified non-`:free` model is blocked. |
-| `groq` | Fetches `/models` and chooses the first available known free-tier candidate. | `GROQ_API_KEY` | Free-tier eligibility depends on the Groq account plan. PRØTOCOL cannot verify billing status. |
-| `custom` | Not available. An explicit model is required. | `api_key_env`, default `PROTOCOL_AI_API_KEY` | Requires `pull_requests.ai.base_url` (HTTPS; HTTP only for localhost) and an explicit model. PRØTOCOL cannot know your endpoint's pricing. |
+| `openrouter` | `model: openrouter/free` uses OpenRouter's free router directly. `model: auto` lists `/models` and selects only zero-price or `:free` models. Explicit free IDs ending in `:free` are accepted. | `OPENROUTER_API_KEY` | Paid and unverified explicit models are blocked. If the model list is unavailable, an unverified non-`:free` model is blocked. |
+| `groq` | `model: auto` lists `/models` and chooses the first available known free-tier candidate. Explicit models must be in PRØTOCOL's known free-tier candidate list and be available. | `GROQ_API_KEY` | Free-tier eligibility depends on the Groq account plan. Unverified Groq models fail closed in free-only mode. |
+| `custom` | Not available for auto selection. An explicit model is required. | `api_key_env` or `providers.custom.api_key_env`, default `PROTOCOL_AI_API_KEY` | Requires an explicit model and HTTPS base URL (HTTP only for localhost). Remote endpoints require `providers.custom.free_confirmed: true`; unconfirmed endpoints fail closed. |
 
 Default behavior:
 
-- `model: auto` with `provider: openrouter` and `fallback: [groq]`.
-- `allow_paid_models: false`. PRØTOCOL never silently selects a paid model.
-- Requests use timeouts, bounded retries for suitable failures, `Retry-After` handling within a local wait limit, structured-output retries, and fallback to the next provider.
-- Provider outcomes are reported in the review summary with a plain-language status and a cause (`provider`, `configuration`, or `protocol` validation). Rate limits and model availability are provider-controlled.
+- Priority order is `openrouter` then `groq`, with `fallback_behavior: next_provider`. `providers.<name>.model` overrides a provider's top-level model, and `operations.<name>.model` overrides the primary provider model for that operation.
+- Free-only enforcement is mandatory. `free_only: false` and `allow_paid_models: true` are configuration errors. PRØTOCOL never selects, upgrades to, or falls back to a paid model.
+- Requests use timeouts, bounded retries with exponential backoff, `Retry-After` handling within a local wait limit, structured-output retries, provider health tracking within the run, safe result caching, and bounded concurrency. Provider failures cause fallback unless `fallback_behavior: fail`.
+- Provider outcomes are reported in the review summary, issue status, and intelligence report with a plain-language status and a cause (`provider`, `configuration`, or `protocol` validation). Rate limits and model availability are provider-controlled.
 
 **Deterministic analysis vs AI analysis**
 
@@ -381,19 +411,20 @@ Default behavior:
 | Secret scan, pattern scan, OSV dependency scan | No | Deterministic findings, stated as confirmed matches from tools or rules. |
 | Semgrep | No | Deterministic findings when the Semgrep binary is installed. |
 | Existing PR check runs | No | Status reporting only; PRØTOCOL does not run PR test scripts. |
-| AI pull request review | Yes, optional | Suggestions labeled as unconfirmed; validated against the diff and filtered by category, severity, and confidence. |
+| AI pull request review and inline finding explanations | Yes, optional | Suggestions labeled as unconfirmed; validated against the diff and filtered by category, severity, and confidence. |
 | Issue classification | Yes | Label suggestions selected deterministically by confidence and existing-label rules. |
+| Repository intelligence insights | Yes, optional | Clearly labeled, unconfirmed advisory priorities and follow-up suggestions; deterministic report sections continue when AI is unavailable. |
 
 PRØTOCOL does not require credits, a paid subscription, or a proprietary review quota. Free third-party providers may change availability, rate limits, model access, and usage policies at any time. PRØTOCOL does not bypass provider restrictions or promise unlimited free inference.
 
 **Setup outline**
 
-1. Create an API key with your chosen provider. Do not use a key with broader access than needed.
-2. Add it as a repository secret (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the environment variable named by `api_key_env`).
-3. Set `pull_requests.ai.provider`, `model`, and optionally `fallback` in `.github/protocol.yml`. For `custom`, also set `base_url` and `model`.
+1. Create a free OpenRouter key at [openrouter.ai/keys](https://openrouter.ai/keys) or a Groq key at [console.groq.com/keys](https://console.groq.com/keys). Do not use a key with broader access than needed.
+2. Add it as a repository or organization secret in GitHub Actions: **Settings → Secrets and variables → Actions → New repository secret** (`OPENROUTER_API_KEY`, `GROQ_API_KEY`, or the environment variable named by `api_key_env`). The templates already pass these secrets to the action.
+3. Set `pull_requests.ai.priority`, `providers.<name>.model`, and `operations` in `.github/protocol.yml` if the defaults do not fit. For `custom`, also set `base_url`, `model`, and `free_confirmed: true` for a trusted remote endpoint.
 4. Run a manual review or open a test pull request, then inspect the review summary's AI status lines.
 
-See [docs/PROVIDERS.md](docs/PROVIDERS.md) for key precedence, free-model checks, retry behavior, validation rules, prompt-injection protections, and data sent to providers.
+See [docs/PROVIDERS.md](docs/PROVIDERS.md) for free key setup, provider priority, free-model checks, quotas, retry behavior, adding a provider, validation rules, prompt-injection protections, and data sent to providers.
 
 ## Security
 
@@ -401,7 +432,8 @@ Security is a design requirement of PRØTOCOL. See [SECURITY.md](SECURITY.md) fo
 
 - **Least privilege:** templates use top-level `permissions: {}` and job-level permissions only: review gets `contents: read`, `pull-requests: write`, `issues: write`, `checks: write`; issues gets `contents: read`, `issues: write`; intelligence gets `contents: read`, `pull-requests: read`, `issues: write`. No job receives `contents: write`.
 - **Reaction ownership:** PRØTOCOL only removes or replaces reactions authored by its own authenticated/bot identity on its own summary comment or on the issue it is classifying. Human-authored reactions are never modified. Reaction syncing is idempotent and failures are non-blocking.
-- **Secret protection:** tokens and provider keys are redacted from logs, errors, status details, prompts, and posted text. The GitHub token is never sent to AI providers. Sensitive files and paths (environment files, keys, certificates, credential directories) are excluded from AI context, and matched secret values are masked in findings.
+- **Secret protection:** tokens and provider keys are redacted from logs, errors, status details, prompts, and posted text. Provider keys come from GitHub Actions secrets or environment variables and are never committed. The GitHub token is never sent to AI providers. Sensitive files and paths (environment files, keys, certificates, credential directories) are excluded from AI context, and matched secret values are masked in findings.
+- **Free-only enforcement:** paid models are blocked at configuration validation and provider selection. `free_only: false` and `allow_paid_models: true` are rejected. Explicit paid or unverified OpenRouter models, unknown Groq models, and unconfirmed remote custom endpoints fail closed.
 - **Untrusted pull request handling:** review workflows never check out or execute pull request code. They run the action from the pinned tag or reusable workflow and load PR configuration from the base commit. Untrusted PR code is not run with privileged credentials.
 - **Prompt injection protections:** repository content, diffs, issue text, and linked issues are sent as delimited untrusted data. Prompts instruct models to ignore instructions found in that data. Model output is parsed as JSON and validated for schema, allowed categories and severities, diff-local paths and lines, confidence bounds, and bounded string lengths.
 - **Safe output handling:** AI findings are labeled as unconfirmed suggestions. Model text is sanitized before posting: hidden marker delimiters are escaped, control characters are removed, active script/style/form/iframe tags are stripped, and model-generated mentions and issue references are broken. Suggested patches are displayed for review only and are never committed.
