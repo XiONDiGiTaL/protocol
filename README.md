@@ -206,7 +206,7 @@ Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
 ## How it is built
 
-- Original TypeScript ESM source in `src/`, bundled by esbuild into a single Node 20 action file `dist/action.cjs`.
+- Original TypeScript ESM source in `src/`, bundled by esbuild into a single Node 24 action file `dist/action.cjs`.
 - Only runtime dependency: `yaml`. Dev dependencies: `typescript`, `esbuild`, `@types/node`.
 - Tests use `node:test` against real local HTTP fake GitHub, AI, and OSV servers — not module mocks. `npm test` currently runs 62 tests.
 - No code from OpenRabbit or other reviewers is included. See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the pre-implementation research, license comparison, and architecture decisions.

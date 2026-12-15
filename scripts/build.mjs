@@ -7,7 +7,7 @@ await build({
   outfile: 'dist/action.cjs',
   bundle: true,
   platform: 'node',
-  target: 'node20',
+  target: 'node24',
   format: 'cjs',
   sourcemap: false,
   minify: false,

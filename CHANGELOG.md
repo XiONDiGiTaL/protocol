@@ -28,7 +28,7 @@ First production release.
   - Clearly labels patterns as potential, not confirmed root causes. Does not modify existing issues.
   - Optional dedicated report issue when `publish_report: true`; default posts a workflow step summary and writes `.protocol-state/protocol-report.md`.
 - **Action and configuration**
-  - Single Node 20 composite-free JavaScript action (`dist/action.cjs`) with validated `.github/protocol.yml` configuration loaded from the base commit for PRs.
+  - Single Node 24 JavaScript action (`dist/action.cjs`) with validated `.github/protocol.yml` configuration loaded from the base commit for PRs.
   - Least-privilege workflow templates for review, issues, and intelligence, plus a single-workflow install and reusable workflow callers.
   - Open-source CI (`npm run check`) with 62 automated tests using local fake GitHub, AI, and OSV HTTP servers.
 

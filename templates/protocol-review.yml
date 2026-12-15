@@ -30,6 +30,6 @@ jobs:
       checks: write
     uses: XiONDiGiTaL/protocol/.github/workflows/review.yml@v1
     with:
-      pr_number: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
-      force: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+      pr_number: ${{ github.event.inputs.pr_number }}
+      force: ${{ github.event.inputs.force }}
     secrets: inherit

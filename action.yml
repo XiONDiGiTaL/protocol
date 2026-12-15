@@ -57,5 +57,5 @@ outputs:
     description: 'HTML URL of the created review when available.'
 
 runs:
-  using: 'node20'
+  using: 'node24'
   main: 'dist/action.cjs'

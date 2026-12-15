@@ -31,9 +31,9 @@ PRØTOCOL does not vendor third-party reviewer source. Runtime code is our own; 
 
 The project was developed inside a Freebuff workspace while remaining independent:
 
-- TypeScript ESM source, Node 20, strict compiler settings.
+- TypeScript ESM source, Node 20+ locally with a Node 24 action runtime, strict compiler settings.
 - Tests use Node's built-in `node:test` runner and real local HTTP servers rather than module mocks.
-- esbuild bundles to a single committed `dist/action.cjs` for GitHub Actions (`node20` runtime).
+- esbuild bundles to a single committed `dist/action.cjs` for GitHub Actions (`node24` runtime).
 - No external services or credentials are needed to build, test, or run deterministic checks.
 - Commits and repository metadata use the `XiONDiGiTaL` identity.
 
@@ -56,7 +56,7 @@ Non-negotiable constraints that shaped the design:
 
 ### 3.1 Action packaging
 
-- **Choice**: a plain JavaScript action (`using: node20`, `main: dist/action.cjs`) bundled with esbuild.
+- **Choice**: a plain JavaScript action (`using: node24`, `main: dist/action.cjs`) bundled with esbuild.
 - **Reason**: no `npm install` at runtime, no composite shell portability issues, fast startup, single runtime dependency (`yaml`). TypeScript sources remain readable in `src/`.
 
 ### 3.2 Event planning and configuration loading (`src/action.ts`)

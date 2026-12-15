@@ -41,7 +41,7 @@ jobs:
   review:
     if: >-
       github.event_name == 'pull_request_target' ||
-      (github.event_name == 'workflow_dispatch' && inputs.mode == 'review' && inputs.pr_number != '')
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'review' && github.event.inputs.pr_number != '')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -54,8 +54,8 @@ jobs:
           github_token: ${{ github.token }}
           ai_api_key: ${{ secrets.AI_API_KEY }}
           mode: review
-          pr_number: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
-          force: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+          pr_number: ${{ github.event.inputs.pr_number }}
+          force: ${{ github.event.inputs.force }}
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -83,7 +83,7 @@ jobs:
   intelligence:
     if: >-
       github.event_name == 'schedule' ||
-      (github.event_name == 'workflow_dispatch' && inputs.mode == 'intelligence')
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'intelligence')
     runs-on: ubuntu-latest
     permissions:
       contents: read
