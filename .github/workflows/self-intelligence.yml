@@ -9,22 +9,9 @@ permissions: {}
 
 jobs:
   intelligence:
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
       issues: write
-    steps:
-      - name: Generate repository intelligence report
-        uses: XiONDiGiTaL/protocol@v1
-        with:
-          github_token: ${{ github.token }}
-          mode: intelligence
-
-      - name: Upload report artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: protocol-intelligence-report
-          path: .protocol-state/protocol-report.md
-          if-no-files-found: warn
+    uses: XiONDiGiTaL/protocol/.github/workflows/intelligence.yml@v1
+    secrets: inherit

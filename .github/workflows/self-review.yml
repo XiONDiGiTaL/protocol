@@ -1,9 +1,9 @@
 name: PRØTOCOL Self Review
 
 on:
-  # Default to pull_request so this works in public repositories without an
-  # Actions event-policy exception. Automatic updates cover branches in this
-  # repository; maintainers can review fork PRs with workflow_dispatch.
+  # pull_request works in public repositories without an Actions event-policy
+  # exception. Automatic reviews cover branches in this repository; maintainers
+  # can review a fork PR by running this workflow manually with its PR number.
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
@@ -22,25 +22,12 @@ permissions: {}
 
 jobs:
   review:
-    if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
-      github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: write
       checks: write
-    steps:
-      # No checkout of pull request code: the action runs from the pinned tag.
-      - name: Run PRØTOCOL on this repository
-        uses: XiONDiGiTaL/protocol@v1
-        with:
-          github_token: ${{ github.token }}
-          ai_api_key: ${{ secrets.AI_API_KEY }}
-          mode: review
-          pr_number: ${{ github.event.inputs.pr_number }}
-          force: ${{ github.event.inputs.force }}
-        env:
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
+    uses: XiONDiGiTaL/protocol/.github/workflows/review.yml@v1
+    with:
+      pr_number: ${{ github.event.inputs.pr_number }}
+      force: ${{ github.event.inputs.force == 'true' }}
+    secrets: inherit
