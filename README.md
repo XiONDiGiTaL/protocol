@@ -11,11 +11,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/XiONDiGiTaL/protocol/releases/latest"><img src="https://img.shields.io/github/v/release/XiONDiGiTaL/protocol?style=flat-square&amp;label=release&amp;color=E54835" alt="Release version"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/XiONDiGiTaL/protocol?style=flat-square&amp;color=E54835" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/XiONDiGiTaL/protocol/releases/latest"><img src="https://img.shields.io/github/v/release/XiONDiGiTaL/protocol?style=flat-square&amp;label=release&amp;color=3f80ff" alt="Release version"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/XiONDiGiTaL/protocol?style=flat-square&amp;color=3f80ff" alt="License: Apache-2.0"></a>
   <a href="https://github.com/XiONDiGiTaL/protocol/actions/workflows/ci.yml"><img src="https://github.com/XiONDiGiTaL/protocol/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
-  <a href="https://github.com/XiONDiGiTaL/protocol/releases/latest"><img src="https://img.shields.io/github/release-date/XiONDiGiTaL/protocol?style=flat-square&amp;label=latest%20release&amp;color=E54835" alt="Latest release date"></a>
-  <a href="https://github.com/XiONDiGiTaL/protocol/commits/main"><img src="https://img.shields.io/github/last-commit/XiONDiGiTaL/protocol?style=flat-square&amp;label=last%20commit&amp;color=E54835" alt="Last commit"></a>
+  <a href="https://github.com/XiONDiGiTaL/protocol/releases/latest"><img src="https://img.shields.io/github/release-date/XiONDiGiTaL/protocol?style=flat-square&amp;label=latest%20release&amp;color=3f80ff" alt="Latest release date"></a>
+  <a href="https://github.com/XiONDiGiTaL/protocol/commits/main"><img src="https://img.shields.io/github/last-commit/XiONDiGiTaL/protocol?style=flat-square&amp;label=last%20commit&amp;color=3f80ff" alt="Last commit"></a>
 </p>
 
 ---
