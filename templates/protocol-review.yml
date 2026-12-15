@@ -2,11 +2,14 @@
 # Copy to .github/workflows/protocol-review.yml.
 #
 # The reusable workflow runs XiONDiGiTaL/protocol@v1 directly. It does not
-# check out pull request code.
+# check out pull request code. Automatic reviews cover branches in this
+# repository; maintainers can review fork PRs via workflow_dispatch. For
+# automatic fork PR reviews in public repositories, see
+# templates/protocol-review-target.yml.
 name: PRØTOCOL Review
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
@@ -24,6 +27,9 @@ permissions: {}
 
 jobs:
   protocol:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.pr_number != '')
     permissions:
       contents: read
       pull-requests: write

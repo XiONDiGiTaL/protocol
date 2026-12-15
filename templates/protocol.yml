@@ -4,14 +4,16 @@
 # .github/protocol.yml (from .github/protocol.yml in the PRØTOCOL repository
 # or docs/CONFIGURATION.md) into your repository.
 #
-# This workflow uses pull_request_target WITHOUT checking out pull request code.
-# The PRØTOCOL action reads the base commit's configuration and sends only
-# selected source context to inference providers. Never add actions/checkout
-# for the pull request head to this workflow.
+# This workflow uses pull_request and never checks out or executes pull request
+# code. Automatic PR reviews apply to branches in this repository; for fork PRs
+# use a maintainer workflow_dispatch review or see templates/protocol-review-target.yml.
+# The action reads the base commit's configuration and sends only selected
+# source context to inference providers. Never add actions/checkout for the
+# pull request head to this workflow.
 name: PRØTOCOL
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   issues:
     types: [opened]
@@ -40,7 +42,7 @@ permissions: {}
 jobs:
   review:
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'review' && github.event.inputs.pr_number != '')
     runs-on: ubuntu-latest
     permissions:

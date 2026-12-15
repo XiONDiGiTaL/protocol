@@ -1,7 +1,10 @@
 name: PRØTOCOL Self Review
 
 on:
-  pull_request_target:
+  # Default to pull_request so this works in public repositories without an
+  # Actions event-policy exception. Automatic updates cover branches in this
+  # repository; maintainers can review fork PRs with workflow_dispatch.
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
   workflow_dispatch:
     inputs:
@@ -20,7 +23,7 @@ permissions: {}
 jobs:
   review:
     if: >-
-      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
       github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:

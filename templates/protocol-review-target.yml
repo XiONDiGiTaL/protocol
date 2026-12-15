@@ -1,0 +1,38 @@
+# PRØTOCOL — optional automatic review for fork pull requests.
+#
+# Copy to .github/workflows/protocol-review-target.yml ONLY if you need
+# automatic PRØTOCOL reviews (with write access and AI secrets) on pull requests
+# from forks in a public repository.
+#
+# Since December 2, 2026, GitHub blocks pull_request_target by default in public
+# repositories. A repository administrator must explicitly allow it with a
+# narrowly scoped Actions event policy for this workflow file:
+# https://docs.github.com/actions/how-tos/administer/control-workflow-execution
+#
+# Example policy body for POST /repos/OWNER/REPO/actions/policies:
+# {
+#   "name": "Allow pull_request_target for PRØTOCOL review",
+#   "enforcement": "active",
+#   "conditions": { "workflow_path": { "include": [".github/workflows/protocol-review-target.yml"], "exclude": [] } },
+#   "rules": [{ "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target"] } }]
+# }
+#
+# SECURITY: this workflow does NOT check out or execute pull request code. The
+# action runs from the pinned tag and loads configuration from the base commit.
+# Never add actions/checkout for the pull request head to this workflow.
+name: PRØTOCOL Review (Trusted Fork Lane)
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  protocol:
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    uses: XiONDiGiTaL/protocol/.github/workflows/review.yml@v1
+    secrets: inherit
