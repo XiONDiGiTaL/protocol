@@ -1,0 +1,85 @@
+version: 1
+
+general:
+  enabled: true
+
+pull_requests:
+  enabled: true
+
+  review:
+    categories:
+      - correctness
+      - security
+      - performance
+      - maintainability
+      - testing
+
+    minimum_severity: low
+    duplicate_suppression: true
+
+  ai:
+    enabled: true
+    provider: openrouter
+    model: auto
+    allow_paid_models: false
+
+issues:
+  enabled: true
+
+  triggers:
+    - opened
+
+  existing_issues:
+    modify: false
+    backfill: false
+    reclassify: false
+
+  classification:
+    minimum_confidence: 0.85
+    allow_multiple_labels: true
+    create_missing_labels: false
+    post_comment: true
+
+  labels:
+    crash:
+      description: Application crashes or terminates unexpectedly
+
+    launch-failure:
+      description: Application or game fails to launch
+
+    bug:
+      description: Functional defect
+
+    enhancement:
+      description: Feature request
+
+    ui:
+      description: User interface issue
+
+    security:
+      description: Security vulnerability
+
+    performance:
+      description: Performance or responsiveness issue
+
+    installation:
+      description: Installation or setup problem
+
+    compatibility:
+      description: Compatibility issue
+
+    configuration:
+      description: Settings or configuration issue
+
+    documentation:
+      description: Documentation issue
+
+repository_intelligence:
+  enabled: true
+  recurring_issue_detection: true
+  recurring_review_detection: true
+
+security:
+  least_privilege: true
+  validate_inputs: true
+  protect_secrets: true

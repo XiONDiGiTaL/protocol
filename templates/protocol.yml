@@ -1,0 +1,106 @@
+# PRØTOCOL — single-workflow install.
+#
+# Copy this file to .github/workflows/protocol.yml and copy
+# .github/protocol.yml (from .github/protocol.yml in the PRØTOCOL repository
+# or docs/CONFIGURATION.md) into your repository.
+#
+# This workflow uses pull_request_target WITHOUT checking out pull request code.
+# The PRØTOCOL action reads the base commit's configuration and sends only
+# selected source context to inference providers. Never add actions/checkout
+# for the pull request head to this workflow.
+name: PRØTOCOL
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  issues:
+    types: [opened]
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'review or intelligence'
+        required: true
+        default: review
+        type: choice
+        options: [review, intelligence]
+      pr_number:
+        description: 'Pull request number (required for review mode)'
+        required: false
+        type: string
+      force:
+        description: 'Review the same commit again'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'review' && inputs.pr_number != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      - name: PRØTOCOL review
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          mode: review
+          pr_number: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
+          force: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
+
+  issues:
+    # Architectural guard: only newly opened issues are ever classified.
+    if: github.event_name == 'issues' && github.event.action == 'opened'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: PRØTOCOL issue classification
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          mode: issues
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
+
+  intelligence:
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'intelligence')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      # Remove issues: write if repository_intelligence.publish_report is false.
+      issues: write
+    steps:
+      - name: PRØTOCOL repository intelligence
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          mode: intelligence
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-intelligence-report
+          path: .protocol-state/protocol-report.md
+          if-no-files-found: warn

@@ -1,0 +1,478 @@
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import type { ProtocolConfig } from './config.js';
+import { ConfigError, defaultConfig, parseConfigText, validateConfig } from './config.js';
+import { GitHubClient } from './github.js';
+import { normalizeRepoPath } from './diff.js';
+import { Logger } from './logger.js';
+import { runReview } from './review.js';
+import { runIssueIntelligence } from './issues.js';
+import { runRepositoryIntelligence } from './intelligence.js';
+import { describeAIStatus } from './ai/provider.js';
+import type { ProcessRunner } from './static/semgrep.js';
+import {
+  errorMessage,
+  parseBoolean,
+  parseInteger,
+  redactSensitiveText,
+  writeGitHubOutput
+} from './util.js';
+import { shortSha } from './util.js';
+
+export type ActionMode = 'auto' | 'review' | 'issues' | 'intelligence';
+export type ActionRunMode = 'review' | 'issues' | 'intelligence' | 'skip';
+
+export interface RunActionOptions {
+  env?: NodeJS.ProcessEnv;
+  eventName?: string;
+  eventPayload?: Record<string, unknown>;
+  fetchImpl?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  now?: Date;
+  stateDir?: string;
+  reportPath?: string;
+  outputPath?: string;
+  summaryPath?: string;
+  logger?: Logger;
+  semgrepRunner?: ProcessRunner;
+}
+
+export interface RunActionResult {
+  ok: boolean;
+  mode: ActionRunMode;
+  skipped: boolean;
+  reason?: string;
+  labelsApplied?: string[];
+  review?: Awaited<ReturnType<typeof runReview>>;
+  issues?: Awaited<ReturnType<typeof runIssueIntelligence>>;
+  intelligence?: Awaited<ReturnType<typeof runRepositoryIntelligence>>;
+}
+
+function parseRepository(value: string | undefined): { owner: string; repo: string } {
+  const match = (value ?? '').trim().match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+  if (!match?.[1] || !match[2]) throw new Error('Repository must be in owner/name form (or set GITHUB_REPOSITORY).');
+  return { owner: match[1], repo: match[2] };
+}
+
+function readEventPayload(options: RunActionOptions, env: NodeJS.ProcessEnv): Record<string, unknown> {
+  if (options.eventPayload) return options.eventPayload;
+  const eventPath = env.GITHUB_EVENT_PATH;
+  if (!eventPath || !existsSync(eventPath)) return {};
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(eventPath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function readInputs(env: NodeJS.ProcessEnv): {
+  token: string;
+  aiKey: string;
+  mode: ActionMode;
+  prNumber?: number;
+  configPath: string;
+  force: boolean;
+  aiProvider: string;
+  aiModel: string;
+  repository: string;
+} {
+  const rawMode = (env.INPUT_MODE ?? 'auto').trim().toLowerCase();
+  if (!['auto', 'review', 'issues', 'intelligence'].includes(rawMode)) {
+    throw new Error('mode must be one of: auto, review, issues, intelligence.');
+  }
+  const mode = rawMode as ActionMode;
+  return {
+    token: env.INPUT_GITHUB_TOKEN ?? env.GITHUB_TOKEN ?? '',
+    aiKey: env.INPUT_AI_API_KEY ?? '',
+    mode,
+    prNumber: parseInteger(env.INPUT_PR_NUMBER),
+    configPath: env.INPUT_CONFIG_PATH ?? '.github/protocol.yml',
+    force: parseBoolean(env.INPUT_FORCE, false),
+    aiProvider: (env.INPUT_AI_PROVIDER ?? '').trim(),
+    aiModel: (env.INPUT_AI_MODEL ?? '').trim(),
+    repository: env.INPUT_REPOSITORY ?? env.GITHUB_REPOSITORY ?? ''
+  };
+}
+
+function secretValues(env: NodeJS.ProcessEnv, config?: ProtocolConfig): string[] {
+  const values = [
+    env.INPUT_GITHUB_TOKEN,
+    env.GITHUB_TOKEN,
+    env.INPUT_AI_API_KEY,
+    env.OPENROUTER_API_KEY,
+    env.GROQ_API_KEY,
+    env.PROTOCOL_AI_API_KEY
+  ];
+  if (config?.pull_requests.ai.api_key_env) values.push(env[config.pull_requests.ai.api_key_env]);
+  return values.filter((value): value is string => Boolean(value && value.length >= 6));
+}
+
+function applyInputOverrides(config: ProtocolConfig, inputs: ReturnType<typeof readInputs>): ProtocolConfig {
+  if (!inputs.aiProvider && !inputs.aiModel) return config;
+  const updated = JSON.parse(JSON.stringify(config)) as ProtocolConfig;
+  if (inputs.aiProvider) updated.pull_requests.ai.provider = inputs.aiProvider;
+  if (inputs.aiModel) updated.pull_requests.ai.model = inputs.aiModel;
+  try {
+    return validateConfig(updated);
+  } catch (error) {
+    throw new ConfigError(`Action input override is invalid: ${errorMessage(error)}`);
+  }
+}
+
+async function loadConfig(input: {
+  client: GitHubClient;
+  owner: string;
+  repo: string;
+  configPath: string;
+  ref: string;
+  inputs: ReturnType<typeof readInputs>;
+}): Promise<ProtocolConfig> {
+  const response = await input.client
+    .getContent(input.owner, input.repo, input.configPath, input.ref)
+    .catch((error) => {
+      throw new Error(`Could not load configuration ${input.configPath} at ${shortSha(input.ref)}: ${errorMessage(error)}`);
+    });
+  const parsed = response ? parseConfigText(response.text) : defaultConfig();
+  return applyInputOverrides(parsed, input.inputs);
+}
+
+function normalizeMode(input: string): ActionMode {
+  const normalized = input.trim().toLowerCase();
+  return (['auto', 'review', 'issues', 'intelligence'].includes(normalized) ? normalized : 'auto') as ActionMode;
+}
+
+function appendSummary(path: string | undefined, markdown: string): void {
+  if (!path) return;
+  try {
+    appendFileSync(path, `${markdown.endsWith('\n') ? markdown : `${markdown}\n`}`, 'utf8');
+  } catch {
+    // Step summaries are best-effort and must not fail the action.
+  }
+}
+
+function pullNumberFrom(payload: Record<string, unknown>, fallback?: number): number | undefined {
+  if (fallback !== undefined) return fallback;
+  const pull = payload.pull_request;
+  if (pull && typeof pull === 'object' && typeof (pull as Record<string, unknown>).number === 'number') {
+    return (pull as Record<string, unknown>).number as number;
+  }
+  if (typeof payload.number === 'number' && payload.pull_request) return payload.number;
+  return undefined;
+}
+
+function eventAction(payload: Record<string, unknown>): string {
+  return typeof payload.action === 'string' ? payload.action : '';
+}
+
+export async function runAction(options: RunActionOptions = {}): Promise<RunActionResult> {
+  const env = options.env ?? process.env;
+  const outputsPath = options.outputPath ?? env.GITHUB_OUTPUT;
+  const summaryPath = options.summaryPath ?? env.GITHUB_STEP_SUMMARY;
+  const inputs = readInputs(env);
+  const eventName = options.eventName ?? env.GITHUB_EVENT_NAME ?? '';
+  const payload = readEventPayload(options, env);
+  const action = eventAction(payload);
+  const requestedMode = inputs.mode;
+
+  if (!inputs.token) throw new Error('github_token is required. Pass secrets.GITHUB_TOKEN or a token with the documented permissions.');
+  if (inputs.prNumber !== undefined && (!Number.isInteger(inputs.prNumber) || inputs.prNumber <= 0)) {
+    throw new Error('pr_number must be a positive integer.');
+  }
+  if (inputs.aiProvider && !/^[a-z][a-z0-9_-]*$/i.test(inputs.aiProvider)) {
+    throw new Error('ai_provider contains unsupported characters.');
+  }
+  if (inputs.aiModel && !/^[A-Za-z0-9._:/@-]+$/.test(inputs.aiModel)) {
+    throw new Error('ai_model contains unsupported characters.');
+  }
+  const configPath = normalizeRepoPath(inputs.configPath);
+  if (!configPath) throw new Error('config_path must be a relative repository path without "..".');
+  const repository = parseRepository(inputs.repository || env.INPUT_REPOSITORY || env.GITHUB_REPOSITORY);
+  const apiBaseUrl = env.PROTOCOL_GITHUB_API_URL ?? env.GITHUB_API_URL ?? 'https://api.github.com';
+
+  // Determine the operation before loading configuration, so we know which
+  // commit's configuration is authoritative (base commit for PRs).
+  let planned: 'review' | 'issues' | 'intelligence' | 'skip' = 'skip';
+  let skipReason = '';
+  let prNumber: number | undefined;
+  let issueNumber: number | undefined;
+
+  const isPullEvent = eventName === 'pull_request' || eventName === 'pull_request_target';
+  const supportedPullActions = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+
+  if (requestedMode === 'review') {
+    planned = 'review';
+    prNumber = pullNumberFrom(payload, inputs.prNumber);
+    if (prNumber === undefined) {
+      if (eventName === 'workflow_dispatch' && !inputs.prNumber) skipReason = 'pr_number is required for a manual review.';
+      else skipReason = 'No pull request number was found in the event or inputs.';
+      planned = 'skip';
+    }
+  } else if (requestedMode === 'intelligence') {
+    planned = 'intelligence';
+  } else if (requestedMode === 'issues') {
+    if (eventName !== 'issues' || action !== 'opened') {
+      planned = 'skip';
+      skipReason = 'Manual or non-opened issue classification is disabled. PRØTOCOL classifies only issues.opened events and never modifies existing issues.';
+    } else {
+      planned = 'issues';
+      const issue = payload.issue;
+      if (issue && typeof issue === 'object' && typeof (issue as Record<string, unknown>).number === 'number') {
+        issueNumber = (issue as Record<string, unknown>).number as number;
+      } else {
+        planned = 'skip';
+        skipReason = 'Issue event payload did not contain an issue number.';
+      }
+    }
+  } else if (isPullEvent) {
+    if (supportedPullActions.has(action)) {
+      planned = 'review';
+      prNumber = pullNumberFrom(payload, inputs.prNumber);
+      if (prNumber === undefined) {
+        planned = 'skip';
+        skipReason = 'Pull request payload did not contain a number.';
+      }
+    } else {
+      planned = 'skip';
+      skipReason = `Pull request action "${action || 'unknown'}" is not supported. Supported actions: opened, reopened, synchronize, ready_for_review.`;
+    }
+  } else if (eventName === 'issues') {
+    if (action === 'opened') {
+      planned = 'issues';
+      const issue = payload.issue;
+      if (issue && typeof issue === 'object' && typeof (issue as Record<string, unknown>).number === 'number') {
+        issueNumber = (issue as Record<string, unknown>).number as number;
+      } else {
+        planned = 'skip';
+        skipReason = 'Issue event payload did not contain an issue number.';
+      }
+    } else {
+      planned = 'skip';
+      skipReason = `Issue action "${action || 'unknown'}" is ignored. PRØTOCOL classifies only issues.opened and never modifies existing issues.`;
+    }
+  } else if (eventName === 'schedule') {
+    planned = 'intelligence';
+  } else if (eventName === 'workflow_dispatch') {
+    const payloadInputs = payload.inputs && typeof payload.inputs === 'object' ? (payload.inputs as Record<string, unknown>) : {};
+    const dispatchMode = normalizeMode(
+      requestedMode !== 'auto'
+        ? requestedMode
+        : typeof payloadInputs.mode === 'string'
+          ? payloadInputs.mode
+          : 'auto'
+    );
+    const dispatchPr = inputs.prNumber ?? (typeof payloadInputs.pr_number === 'string' || typeof payloadInputs.pr_number === 'number' ? Number(payloadInputs.pr_number) : undefined);
+    if (dispatchMode === 'intelligence') {
+      planned = 'intelligence';
+    } else if (dispatchMode === 'issues') {
+      planned = 'skip';
+      skipReason = 'Manual issue classification is disabled. PRØTOCOL classifies only newly opened issues.';
+    } else if (dispatchPr !== undefined && Number.isInteger(dispatchPr) && dispatchPr > 0) {
+      planned = 'review';
+      prNumber = dispatchPr;
+    } else {
+      planned = 'skip';
+      skipReason = 'Workflow dispatch requires a mode: review with pr_number, or intelligence.';
+    }
+  } else {
+    planned = 'skip';
+    skipReason = `Event "${eventName || 'unknown'}" does not trigger PRØTOCOL.`;
+  }
+
+  const initialSecrets = secretValues(env);
+  let logger = options.logger ?? new Logger({ level: 'info', secrets: initialSecrets });
+  for (const secret of initialSecrets) logger.mask(secret);
+
+  if (planned === 'skip') {
+    logger.info(`Skipping: ${skipReason}`);
+    return { ok: true, mode: 'skip', skipped: true, reason: skipReason };
+  }
+
+  const client = new GitHubClient({
+    token: inputs.token,
+    apiBaseUrl,
+    ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    logger
+  });
+
+  // Resolve the configuration ref. Pull requests always use the base commit so
+  // a pull request cannot change the configuration or policy it is reviewed under.
+  let configRef = '';
+  let pullForConfig: Awaited<ReturnType<GitHubClient['getPullRequest']>> | null = null;
+  if (planned === 'review') {
+    if (prNumber === undefined) throw new Error('Internal error: missing pull request number.');
+    if (isPullEvent) {
+      const pull = payload.pull_request;
+      const base = pull && typeof pull === 'object' ? (pull as Record<string, unknown>).base : undefined;
+      const baseSha = base && typeof base === 'object' ? (base as Record<string, unknown>).sha : undefined;
+      if (typeof baseSha === 'string' && baseSha) configRef = baseSha;
+    }
+    if (!configRef) {
+      pullForConfig = await client.getPullRequest(repository.owner, repository.repo, prNumber);
+      configRef = pullForConfig.base.sha;
+      if (pullForConfig.head.sha) {
+        // Keep the SHA for a helpful log line without using it for config.
+        logger.debug(`Manual review target ${shortSha(pullForConfig.head.sha)} on base ${shortSha(configRef)}.`);
+      }
+    }
+  } else {
+    const repoInfo = await client.getRepository(repository.owner, repository.repo);
+    configRef = await client.getBranchHead(repository.owner, repository.repo, repoInfo.defaultBranch).catch(() => repoInfo.defaultBranch);
+  }
+
+  let config: ProtocolConfig;
+  try {
+    config = await loadConfig({
+      client,
+      owner: repository.owner,
+      repo: repository.repo,
+      configPath,
+      ref: configRef,
+      inputs
+    });
+  } catch (error) {
+    if (error instanceof ConfigError) throw new Error(`Invalid ${configPath}: ${error.message}`);
+    throw error;
+  }
+
+  // Rebuild the logger with the configured log level and all provider secrets.
+  const allSecrets = secretValues(env, config);
+  if (!options.logger) {
+    logger = new Logger({ level: config.general.log_level, secrets: allSecrets });
+    for (const secret of allSecrets) logger.mask(secret);
+  }
+  if (!config.general.enabled) {
+    logger.info('Skipping: PRØTOCOL is disabled in configuration.');
+    return { ok: true, mode: 'skip', skipped: true, reason: 'PRØTOCOL is disabled in configuration.' };
+  }
+
+  if (planned === 'review') {
+    if (prNumber === undefined) throw new Error('Internal error: missing pull request number.');
+    const review = await runReview({
+      client,
+      config,
+      owner: repository.owner,
+      repo: repository.repo,
+      prNumber,
+      logger,
+      forceReview: inputs.force,
+      ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
+      env,
+      secrets: allSecrets,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+      ...(options.semgrepRunner ? { semgrepRunner: options.semgrepRunner } : {})
+    });
+    if (review.skipped) {
+      logger.info(`Review skipped: ${review.reason ?? 'no reason given'}`);
+      writeGitHubOutput(outputsPath, 'findings_count', '0');
+      writeGitHubOutput(outputsPath, 'open_count', '0');
+      writeGitHubOutput(outputsPath, 'review_event', 'skipped');
+      writeGitHubOutput(outputsPath, 'check_conclusion', 'skipped');
+      writeGitHubOutput(outputsPath, 'ai_status', 'not_run');
+      writeGitHubOutput(outputsPath, 'labels_applied', '');
+      writeGitHubOutput(outputsPath, 'report_path', '');
+      return { ok: true, mode: 'skip', skipped: true, reason: review.reason, review };
+    }
+    const severityText = review.state
+      ? (() => {
+          const open = review.state.findings.filter((item) => item.status === 'open');
+          return `critical ${open.filter((i) => i.severity === 'critical').length}, high ${open.filter((i) => i.severity === 'high').length}, medium ${open.filter((i) => i.severity === 'medium').length}, low ${open.filter((i) => i.severity === 'low').length}`;
+        })()
+      : '';
+    appendSummary(
+      summaryPath,
+      [
+        '## PRØTOCOL Review',
+        '',
+        `- Pull request: #${prNumber} at \`${shortSha(review.state?.headSha ?? configRef)}\``,
+        `- Open findings: ${review.openCount}${severityText ? ` (${severityText})` : ''}`,
+        `- Review event: \`${review.reviewEvent ?? 'COMMENT'}\` · Check: \`${review.checkConclusion ?? 'success'}\``,
+        `- AI: ${describeAIStatus(review.aiStatus ?? { enabled: false, used: false, providers: [] })}`,
+        ...(review.reviewUrl ? [`- Review: ${review.reviewUrl}`] : [])
+      ].join('\n')
+    );
+    writeGitHubOutput(outputsPath, 'findings_count', String(review.openCount));
+    writeGitHubOutput(outputsPath, 'open_count', String(review.openCount));
+    writeGitHubOutput(outputsPath, 'review_event', review.reviewEvent ?? '');
+    writeGitHubOutput(outputsPath, 'check_conclusion', review.checkConclusion ?? '');
+    writeGitHubOutput(outputsPath, 'ai_status', describeAIStatus(review.aiStatus ?? { enabled: false, used: false, providers: [] }));
+    writeGitHubOutput(outputsPath, 'labels_applied', '');
+    writeGitHubOutput(outputsPath, 'report_path', '');
+    if (review.reviewUrl) writeGitHubOutput(outputsPath, 'review_url', review.reviewUrl);
+    return { ok: true, mode: 'review', skipped: false, review };
+  }
+
+  if (planned === 'issues') {
+    if (issueNumber === undefined) throw new Error('Internal error: missing issue number.');
+    const issues = await runIssueIntelligence({
+      client,
+      config,
+      owner: repository.owner,
+      repo: repository.repo,
+      issueNumber,
+      eventName,
+      triggerAction: action,
+      logger,
+      stateDir: options.stateDir ?? env.PROTOCOL_STATE_DIR ?? '.protocol-state',
+      ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
+      env,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+      ...(options.now ? { now: options.now } : {})
+    });
+    appendSummary(
+      summaryPath,
+      [
+        '## PRØTOCOL Issue Classification',
+        '',
+        `- Issue: #${issueNumber}`,
+        issues.skipped
+          ? `- Status: skipped — ${issues.reason ?? 'no reason given'}`
+          : `- Classified labels: ${issues.labelsClassified.length > 0 ? issues.labelsClassified.map((label) => `\`${label}\``).join(', ') : 'none'}`,
+        ...(!issues.skipped
+          ? [
+              `- Labels added: ${issues.labelsAdded.length > 0 ? issues.labelsAdded.map((label) => `\`${label}\``).join(', ') : 'none'}`,
+              `- Classification comment: ${issues.commentPosted ? 'posted' : 'not posted'}`,
+              ...(issues.missingLabels.length > 0 ? [`- Missing labels not applied: ${issues.missingLabels.map((label) => `\`${label}\``).join(', ')}`] : [])
+            ]
+          : [])
+      ].join('\n')
+    );
+    writeGitHubOutput(outputsPath, 'findings_count', '0');
+    writeGitHubOutput(outputsPath, 'open_count', '0');
+    writeGitHubOutput(outputsPath, 'review_event', '');
+    writeGitHubOutput(outputsPath, 'check_conclusion', '');
+    writeGitHubOutput(outputsPath, 'ai_status', issues.aiStatus ? describeAIStatus(issues.aiStatus) : 'not_run');
+    writeGitHubOutput(outputsPath, 'labels_applied', issues.labelsClassified.join(','));
+    writeGitHubOutput(outputsPath, 'report_path', '');
+    return { ok: true, mode: 'issues', skipped: issues.skipped, ...(issues.reason ? { reason: issues.reason } : {}), labelsApplied: issues.labelsClassified, issues };
+  }
+
+  const intelligence = await runRepositoryIntelligence({
+    client,
+    config,
+    owner: repository.owner,
+    repo: repository.repo,
+    logger,
+    stateDir: options.stateDir ?? env.PROTOCOL_STATE_DIR ?? '.protocol-state',
+    ...(options.reportPath ? { reportPath: options.reportPath } : {}),
+    ...(options.now ? { now: options.now } : {})
+  });
+  if (intelligence.skipped) {
+    logger.info(`Repository intelligence skipped: ${intelligence.reason ?? 'no reason given'}`);
+    return { ok: true, mode: 'skip', skipped: true, reason: intelligence.reason, intelligence };
+  }
+  appendSummary(summaryPath, intelligence.markdown ?? '');
+  writeGitHubOutput(outputsPath, 'findings_count', '0');
+  writeGitHubOutput(outputsPath, 'open_count', '0');
+  writeGitHubOutput(outputsPath, 'review_event', '');
+  writeGitHubOutput(outputsPath, 'check_conclusion', '');
+  writeGitHubOutput(outputsPath, 'ai_status', 'not_used');
+  writeGitHubOutput(outputsPath, 'labels_applied', '');
+  writeGitHubOutput(outputsPath, 'report_path', intelligence.reportPath ?? '');
+  return { ok: true, mode: 'intelligence', skipped: false, intelligence };
+}
+
+export function redactError(error: unknown, env: NodeJS.ProcessEnv): string {
+  return redactSensitiveText(errorMessage(error), secretValues(env));
+}

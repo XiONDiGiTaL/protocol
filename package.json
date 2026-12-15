@@ -1,0 +1,26 @@
+{
+  "name": "protocol",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PRØTOCOL — GitHub-native pull request, issue and repository intelligence.",
+  "license": "Apache-2.0",
+  "author": "XiØN / XiONDiGiTaL",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node scripts/test.mjs",
+    "check": "npm run typecheck && npm run build && npm test"
+  },
+  "dependencies": {
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.7",
+    "esbuild": "^0.24.2",
+    "typescript": "^5.7.2"
+  }
+}

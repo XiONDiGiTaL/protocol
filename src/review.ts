@@ -1,0 +1,438 @@
+import type { ProtocolConfig } from './config.js';
+import type { GitHubApiError, GitHubClient } from './github.js';
+import type { Logger } from './logger.js';
+import { anchorFinding } from './diff.js';
+import { retrieveReviewContext } from './context.js';
+import {
+  dedupeCurrentFindings,
+  finalizeFindings,
+  reconcileFindings,
+  severityCounts,
+  type AnalysisCompleteness
+} from './findings.js';
+import { runAIReview } from './ai/review.js';
+import { scanSecrets } from './static/secrets.js';
+import { scanPatterns } from './static/patterns.js';
+import { runSemgrep, type ProcessRunner } from './static/semgrep.js';
+import { scanDependencies } from './static/dependencies.js';
+import {
+  findLatestReviewState,
+  formatInlineComment,
+  formatReviewSummary
+} from './reporting.js';
+import {
+  meetsSeverity,
+  type AIStatus,
+  type ClassifiedFinding,
+  type Finding,
+  type RawFinding,
+  type ReviewCommentInput,
+  type ReviewState,
+  type ToolStatus
+} from './types.js';
+import { errorMessage, shortSha } from './util.js';
+
+export interface RunReviewOptions {
+  client: GitHubClient;
+  config: ProtocolConfig;
+  owner: string;
+  repo: string;
+  prNumber: number;
+  logger: Logger;
+  forceReview?: boolean;
+  apiKeyInput?: string;
+  env?: NodeJS.ProcessEnv;
+  secrets?: string[];
+  fetchImpl?: typeof fetch;
+  sleepFn?: (ms: number) => Promise<void>;
+  semgrepRunner?: ProcessRunner;
+}
+
+export interface RunReviewResult {
+  skipped: boolean;
+  reason?: string;
+  reviewEvent?: string;
+  policyEvent?: string;
+  checkConclusion?: string;
+  findingsCount: number;
+  openCount: number;
+  newFindings: number;
+  resolvedFindings: number;
+  inlineComments: number;
+  aiStatus?: AIStatus;
+  state?: ReviewState;
+  reviewBody?: string;
+  reviewUrl?: string;
+  toolStatuses: ToolStatus[];
+}
+
+function emptyAIStatus(config: ProtocolConfig, detail: string): AIStatus {
+  return {
+    enabled: config.pull_requests.ai.enabled,
+    used: false,
+    detail,
+    providers: []
+  };
+}
+
+function filterRawForPolicy(raw: RawFinding[], config: ProtocolConfig): RawFinding[] {
+  const categories = new Set(config.pull_requests.review.categories);
+  return raw
+    .filter((finding) => categories.has(finding.category))
+    .filter((finding) => meetsSeverity(finding.severity, config.pull_requests.review.minimum_severity));
+}
+
+export async function runReview(options: RunReviewOptions): Promise<RunReviewResult> {
+  const { client, config, owner, repo, prNumber, logger } = options;
+  if (!config.general.enabled || !config.pull_requests.enabled) {
+    logger.info('PR review is disabled in configuration.');
+    return { skipped: true, reason: 'Pull request subsystem disabled.', findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
+  }
+
+  const pull = await client.getPullRequest(owner, repo, prNumber);
+  if (pull.state !== 'open' && !options.forceReview) {
+    logger.info(`Skipping review: pull request #${prNumber} is ${pull.state}.`);
+    return { skipped: true, reason: `Pull request is ${pull.state}.`, findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
+  }
+
+  const trustedLogin = await client.getAuthenticatedLogin();
+  const reviews = await client.listReviews(owner, repo, prNumber);
+  const previousState = findLatestReviewState(reviews, trustedLogin);
+  const headSha = pull.head.sha;
+  if (previousState?.headSha === headSha && !options.forceReview) {
+    logger.info(`Skipping review: commit ${shortSha(headSha)} already has a PRØTOCOL review.`);
+    return {
+      skipped: true,
+      reason: `Commit ${shortSha(headSha)} was already reviewed.`,
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses: [],
+      state: previousState
+    };
+  }
+
+  const files = await client.listPullFiles(owner, repo, prNumber);
+  logger.info(`Reviewing ${owner}/${repo}#${prNumber} at ${shortSha(headSha)} (${files.length} changed file(s)).`);
+  const context = await retrieveReviewContext({
+    client,
+    owner,
+    repo,
+    pull,
+    files,
+    config,
+    previousState,
+    logger
+  });
+
+  const toolStatuses: ToolStatus[] = [];
+  const deterministicRaw: RawFinding[] = [];
+  const completeness: AnalysisCompleteness = {
+    ai: false,
+    secretScan: false,
+    patternScan: false,
+    semgrep: false,
+    dependencyScan: false
+  };
+
+  const activeChangedFiles = [...context.changedContents.entries()].filter(([filePath]) => {
+    const diffFile = context.diff.files.get(filePath);
+    return diffFile && diffFile.status !== 'removed';
+  });
+
+  if (config.pull_requests.review.secret_scan.enabled) {
+    try {
+      const targetFiles = activeChangedFiles.filter(([filePath]) => !/\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|jar|exe|bin|so|dylib|lock)$/i.test(filePath));
+      let count = 0;
+      for (const [filePath, content] of targetFiles) {
+        const diffFile = context.diff.files.get(filePath);
+        if (!diffFile) continue;
+        const found = scanSecrets({ path: filePath, content, addedLines: diffFile.addedLines });
+        deterministicRaw.push(...found);
+        count += found.length;
+      }
+      toolStatuses.push({
+        name: 'secret-scan',
+        status: 'executed',
+        detail: `${targetFiles.length} changed file(s) scanned`,
+        findings: count
+      });
+      completeness.secretScan = true;
+    } catch (error) {
+      toolStatuses.push({ name: 'secret-scan', status: 'failed', detail: errorMessage(error) });
+    }
+  } else {
+    toolStatuses.push({ name: 'secret-scan', status: 'skipped', detail: 'Disabled in configuration.' });
+  }
+
+  if (config.pull_requests.review.pattern_scan.enabled) {
+    try {
+      let count = 0;
+      for (const [filePath, content] of activeChangedFiles) {
+        const diffFile = context.diff.files.get(filePath);
+        if (!diffFile) continue;
+        const found = scanPatterns({ path: filePath, content, addedLines: diffFile.addedLines });
+        deterministicRaw.push(...found);
+        count += found.length;
+      }
+      toolStatuses.push({
+        name: 'pattern-scan',
+        status: 'executed',
+        detail: `${activeChangedFiles.length} changed file(s) scanned`,
+        findings: count
+      });
+      completeness.patternScan = true;
+    } catch (error) {
+      toolStatuses.push({ name: 'pattern-scan', status: 'failed', detail: errorMessage(error) });
+    }
+  } else {
+    toolStatuses.push({ name: 'pattern-scan', status: 'skipped', detail: 'Disabled in configuration.' });
+  }
+
+  if (config.pull_requests.review.semgrep.enabled) {
+    try {
+      const semgrepFiles = [...context.changedContents.entries()]
+        .filter(([filePath, content]) => {
+          const diffFile = context.diff.files.get(filePath);
+          return diffFile && diffFile.status !== 'removed' && !isSensitivePathForTemp(filePath) && content.length < 400_000;
+        })
+        .map(([filePath, content]) => ({ path: filePath, content }));
+      const semgrep = await runSemgrep({
+        files: semgrepFiles,
+        config: config.pull_requests.review.semgrep.config,
+        timeoutMs: config.pull_requests.review.semgrep.timeout_ms,
+        ...(options.semgrepRunner ? { runner: options.semgrepRunner } : {})
+      });
+      deterministicRaw.push(...semgrep.findings);
+      toolStatuses.push(semgrep.status);
+      completeness.semgrep = semgrep.status.status === 'executed';
+    } catch (error) {
+      toolStatuses.push({ name: 'semgrep', status: 'failed', detail: errorMessage(error) });
+    }
+  } else {
+    toolStatuses.push({ name: 'semgrep', status: 'skipped', detail: 'Disabled in configuration.' });
+  }
+
+  if (config.pull_requests.review.dependency_scan.enabled) {
+    try {
+      const dependencyScan = await scanDependencies({
+        files: context.dependencyManifests,
+        endpoint: config.pull_requests.review.dependency_scan.endpoint,
+        ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {})
+      });
+      deterministicRaw.push(...dependencyScan.findings);
+      toolStatuses.push(dependencyScan.status);
+      completeness.dependencyScan = dependencyScan.status.status === 'executed';
+    } catch (error) {
+      toolStatuses.push({ name: 'dependency-scan', status: 'failed', detail: errorMessage(error) });
+    }
+  } else {
+    toolStatuses.push({ name: 'dependency-scan', status: 'skipped', detail: 'Disabled in configuration.' });
+  }
+
+  const deterministicFindings = finalizeFindings(filterRawForPolicy(deterministicRaw, config), {
+    commitSha: headSha,
+    diff: context.diff,
+    contents: context.changedContents
+  });
+
+  let aiStatus: AIStatus;
+  let aiSummary = '';
+  let aiFindings: Finding[] = [];
+  if (context.diff.list.length === 0) {
+    aiStatus = emptyAIStatus(config, 'No changed files to analyze.');
+    toolStatuses.push({ name: 'ai-review', status: 'skipped', detail: 'No changed files to analyze.' });
+  } else {
+    const aiResult = await runAIReview({
+      config,
+      promptInput: {
+        pull,
+        diff: context.diff,
+        changedContents: context.changedContents,
+        contextFiles: context.contextFiles,
+        manifests: context.promptManifests,
+        linkedIssues: context.linkedIssues,
+        commits: context.commits,
+        previousFindings: previousState?.findings.filter((item) => item.status === 'open') ?? [],
+        checks: context.checks,
+        categories: config.pull_requests.review.categories,
+        minConfidence: config.pull_requests.ai.min_confidence,
+        contextCharBudget: config.pull_requests.review.context_char_budget
+      },
+      ...(options.secrets ? { secrets: options.secrets } : {}),
+      ...(options.apiKeyInput ? { apiKeyInput: options.apiKeyInput } : {}),
+      ...(options.env ? { env: options.env } : {}),
+      logger,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {})
+    });
+    aiStatus = aiResult.status;
+    aiSummary = aiResult.summary;
+    completeness.ai = aiResult.ok;
+    aiFindings = finalizeFindings(aiResult.findings, {
+      commitSha: headSha,
+      diff: context.diff,
+      contents: context.changedContents
+    });
+    toolStatuses.push({
+      name: 'ai-review',
+      status: aiResult.ok ? 'executed' : config.pull_requests.ai.enabled ? 'failed' : 'skipped',
+      detail: aiResult.ok
+        ? `AI suggestions generated (${aiFindings.length})`
+        : aiStatus.detail ?? 'AI unavailable',
+      findings: aiFindings.length
+    });
+  }
+
+  const currentFindings = dedupeCurrentFindings([...deterministicFindings, ...aiFindings]);
+  const reconciled = reconcileFindings({
+    previous: previousState,
+    current: currentFindings,
+    headSha,
+    completeness,
+    falsePositiveFingerprints: new Set(config.pull_requests.review.false_positive_fingerprints),
+    now: new Date().toISOString()
+  });
+  const { classified, state } = reconciled;
+
+  const currentForPolicy = classified.filter((item) => item.state !== 'resolved' && item.state !== 'persisting' && item.state !== 'false_positive');
+  const stillOpen = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
+  const checkThreshold = config.pull_requests.review.fail_check_on;
+  const checkFails = currentForPolicy.some((item) => meetsSeverity(item.finding.severity, checkThreshold));
+  const checkConclusion = checkFails ? 'failure' : 'success';
+
+  let reviewEvent: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' = 'COMMENT';
+  if (config.pull_requests.review.policy === 'approve_when_clean' && stillOpen.length === 0) {
+    reviewEvent = 'APPROVE';
+  } else if (
+    config.pull_requests.review.policy === 'request_changes' &&
+    currentForPolicy.some((item) => meetsSeverity(item.finding.severity, config.pull_requests.review.request_changes_on))
+  ) {
+    reviewEvent = 'REQUEST_CHANGES';
+  }
+
+  const inlineComments: ReviewCommentInput[] = [];
+  const inlineLimit = config.pull_requests.review.max_inline_comments;
+  for (const item of classified) {
+    if (inlineComments.length >= inlineLimit) break;
+    if (item.state === 'resolved' || item.state === 'persisting' || item.state === 'false_positive') continue;
+    if (config.pull_requests.review.duplicate_suppression && item.state === 'existing') continue;
+    const file = context.diff.files.get(item.finding.path);
+    if (!file) continue;
+    const anchor = anchorFinding(file, item.finding.line, item.finding.endLine);
+    if (!anchor) continue;
+    if (file.status === 'removed' && anchor.side !== 'LEFT') continue;
+    inlineComments.push({
+      path: item.finding.path,
+      line: anchor.line,
+      side: anchor.side,
+      ...(anchor.startLine !== undefined
+        ? { start_line: anchor.startLine, start_side: anchor.startSide ?? anchor.side }
+        : {}),
+      body: formatInlineComment(item)
+    });
+  }
+
+  const skippedSensitive = context.skippedSensitive;
+  const baseSummaryInput = {
+    classified,
+    state,
+    headSha,
+    aiStatus,
+    toolStatuses,
+    checks: context.checks,
+    config,
+    aiSummary,
+    checkConclusion,
+    skippedSensitive
+  };
+  let reviewBody = formatReviewSummary({ ...baseSummaryInput, reviewEvent });
+  let createdReview;
+  try {
+    createdReview = await client.createReview(owner, repo, prNumber, {
+      commit_id: headSha,
+      body: reviewBody,
+      event: reviewEvent,
+      ...(inlineComments.length > 0 ? { comments: inlineComments } : {})
+    });
+  } catch (error) {
+    const status = (error as Partial<GitHubApiError>).status;
+    if (reviewEvent !== 'COMMENT' && (status === 403 || status === 422)) {
+      logger.warn(`GitHub rejected review event ${reviewEvent} (HTTP ${status}); falling back to a COMMENT review.`);
+      reviewEvent = 'COMMENT';
+      reviewBody = formatReviewSummary({
+        ...baseSummaryInput,
+        reviewEvent: 'COMMENT (policy event was rejected by GitHub)'
+      });
+      createdReview = await client.createReview(owner, repo, prNumber, {
+        commit_id: headSha,
+        body: reviewBody,
+        event: 'COMMENT',
+        ...(inlineComments.length > 0 ? { comments: inlineComments } : {})
+      });
+    } else if (inlineComments.length > 0 && status === 422) {
+      logger.warn('GitHub rejected one or more inline anchors (HTTP 422); posting the review summary without inline comments.');
+      inlineComments.length = 0;
+      reviewBody = formatReviewSummary({
+        ...baseSummaryInput,
+        reviewEvent: `${reviewEvent} (inline comments were rejected by GitHub)`
+      });
+      createdReview = await client.createReview(owner, repo, prNumber, {
+        commit_id: headSha,
+        body: reviewBody,
+        event: reviewEvent
+      });
+    } else {
+      throw error;
+    }
+  }
+
+  const counts = severityCounts(currentForPolicy.map((item) => item.finding));
+  const openCount = stillOpen.length;
+  try {
+    await client.createCheckRun(owner, repo, {
+      name: 'PRØTOCOL / Review',
+      head_sha: headSha,
+      status: 'completed',
+      conclusion: checkConclusion,
+      completed_at: new Date().toISOString(),
+      output: {
+        title: openCount === 0 ? 'PRØTOCOL: no actionable findings' : `PRØTOCOL: ${openCount} open finding(s)`,
+        summary: `Reviewed ${shortSha(headSha)}. Open: ${openCount} (critical ${counts.critical}, high ${counts.high}, medium ${counts.medium}, low ${counts.low}). Check threshold: ${checkThreshold}.`
+      }
+    });
+  } catch (error) {
+    logger.warn(`Could not create PRØTOCOL check run: ${errorMessage(error)}. The review was still posted.`);
+  }
+
+  const newFindings = classified.filter((item) => item.state === 'new' || item.state === 'regression').length;
+  const resolvedFindings = classified.filter((item) => item.state === 'resolved').length;
+  logger.info(
+    `Review posted: ${openCount} open, ${newFindings} new/regression, ${resolvedFindings} resolved, ${inlineComments.length} inline comment(s), check=${checkConclusion}.`
+  );
+
+  return {
+    skipped: false,
+    reviewEvent,
+    policyEvent: config.pull_requests.review.policy,
+    checkConclusion,
+    findingsCount: currentFindings.length,
+    openCount,
+    newFindings,
+    resolvedFindings,
+    inlineComments: inlineComments.length,
+    aiStatus,
+    state,
+    reviewBody,
+    ...(createdReview?.html_url ? { reviewUrl: createdReview.html_url } : {}),
+    toolStatuses
+  };
+}
+
+function isSensitivePathForTemp(filePath: string): boolean {
+  const lower = filePath.toLowerCase();
+  const base = lower.split('/').pop() ?? '';
+  return base === '.env' || base.startsWith('.env.') || /\.(?:pem|key|p12|pfx)$/.test(base);
+}

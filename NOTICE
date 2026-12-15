@@ -1,0 +1,16 @@
+PRØTOCOL
+Copyright 2026 XiØN / XiONDiGiTaL
+
+This product is an independent implementation. It does not include or derive
+source code from OpenRabbit or other automated review projects.
+
+Third-party runtime and build dependencies (installed via npm, not vendored as
+source in this repository):
+
+- yaml (ISC License) — https://github.com/eemeli/yaml
+- esbuild (MIT License) — https://github.com/evanw/esbuild
+- TypeScript (Apache-2.0 License) — https://github.com/microsoft/TypeScript
+- @types/node (MIT License) — https://github.com/DefinitelyTyped/DefinitelyTyped
+
+`dist/action.cjs` bundles the `yaml` dependency. See its license at
+https://github.com/eemeli/yaml/blob/main/LICENSE.

@@ -1,0 +1,454 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { runAction } from '../src/action.js';
+import { startFakeAI, chatPrompt, type ChatResponse } from './helpers/fake-ai.js';
+import { startFakeGitHub, type FakeGitHub, type FakePullFile } from './helpers/fake-github.js';
+import { parseStateMarker } from '../src/reporting.js';
+
+const SECRET_TOKEN = `ghp_${'A1b2C3d4E5f6'.repeat(3)}`;
+
+function reviewConfigYaml(baseUrl: string, overrides: { policy?: string; aiEnabled?: boolean } = {}): string {
+  return `version: 1
+pull_requests:
+  enabled: true
+  review:
+    categories: [correctness, security, performance, maintainability, testing]
+    minimum_severity: low
+    duplicate_suppression: true
+    policy: ${overrides.policy ?? 'comment'}
+    request_changes_on: high
+    fail_check_on: high
+    max_inline_comments: 10
+    max_context_files: 6
+    context_char_budget: 15000
+    secret_scan:
+      enabled: true
+    pattern_scan:
+      enabled: true
+    semgrep:
+      enabled: false
+    dependency_scan:
+      enabled: false
+    include_existing_checks: true
+  ai:
+    enabled: ${overrides.aiEnabled === false ? 'false' : 'true'}
+    provider: custom
+    model: test-model
+    allow_paid_models: false
+    fallback: []
+    timeout_ms: 5000
+    max_retries: 0
+    max_retry_delay_ms: 100
+    structured_retries: 0
+    min_confidence: 0.6
+    base_url: ${baseUrl}
+issues:
+  enabled: true
+`;
+}
+
+function appContent(withSecret: boolean, withTodo: boolean): string {
+  const lines = [
+    "import { buildQuery } from './helper';",
+    'export function findUser(db: any, name: string) {',
+    "  return db.query(`SELECT * FROM users WHERE name = '${name}'`);"
+  ];
+  if (withTodo) lines.push('  // TODO: handle missing rows');
+  if (withSecret) lines.push(`  const token = '${SECRET_TOKEN}';`);
+  lines.push('}');
+  return `${lines.join('\n')}\n`;
+}
+
+function appPatch(withSecret: boolean, withTodo: boolean): string {
+  const count = appContent(withSecret, withTodo).trimEnd().split('\n').length;
+  const added = appContent(withSecret, withTodo)
+    .trimEnd()
+    .split('\n')
+    .map((line) => `+${line}`)
+    .join('\n');
+  return `@@ -0,0 +1,${count} @@\n${added}`;
+}
+
+function baseEnv(
+  gh: FakeGitHub,
+  stateDir: string,
+  outputPath: string,
+  summaryPath: string,
+  extra: Record<string, string> = {}
+): NodeJS.ProcessEnv {
+  return {
+    GITHUB_REPOSITORY: `${gh.owner}/${gh.repo}`,
+    GITHUB_API_URL: gh.baseUrl,
+    INPUT_GITHUB_TOKEN: gh.token,
+    INPUT_CONFIG_PATH: '.github/protocol.yml',
+    INPUT_MODE: 'auto',
+    PROTOCOL_AI_API_KEY: 'test-ai-key',
+    PROTOCOL_STATE_DIR: stateDir,
+    GITHUB_OUTPUT: outputPath,
+    GITHUB_STEP_SUMMARY: summaryPath,
+    ...extra
+  };
+}
+
+function basePullPayload(gh: FakeGitHub, headSha: string, number = 1): Record<string, unknown> {
+  return {
+    action: 'opened',
+    pull_request: {
+      number,
+      base: { sha: gh.mainSha },
+      head: { sha: headSha }
+    }
+  };
+}
+
+function seedBaseContext(gh: FakeGitHub, configYaml: string): void {
+  gh.seedDefaultConfig(configYaml);
+  gh.setContent(gh.mainSha, 'src/helper.ts', "export function buildQuery(name: string) { return { text: 'SELECT 1', values: [name] }; }\n");
+  gh.setContent(gh.mainSha, 'src/app.test.ts', "import { findUser } from './app';\n// tests for findUser\n");
+  gh.setContent(gh.mainSha, 'package.json', JSON.stringify({ name: 'demo', scripts: { test: 'node --test' } }));
+}
+
+function reviewResponse(findings: unknown[]): ChatResponse {
+  return {
+    content: JSON.stringify({
+      summary: findings.length > 0 ? 'The change needs attention before merge.' : 'No new issues found.',
+      findings
+    })
+  };
+}
+
+test('review flow: base config, redaction, inline comments, dedupe, resolution, and regression', async () => {
+  const aiServer = await startFakeAI();
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-review-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  let aiFindings: unknown[] = [
+    {
+      severity: 'medium',
+      category: 'correctness',
+      path: 'src/app.ts',
+      line: 4,
+      description: 'Missing handling for an empty result.',
+      explanation: 'The added function does not show how it handles a missing user row.',
+      consequences: 'Callers may receive an unexpected value.',
+      recommendation: 'Return null or throw a defined error when no row is found.',
+      suggestedPatch: 'if (!row) return null;',
+      confidence: 0.82
+    }
+  ];
+  aiServer.ai.onChat = () => reviewResponse(aiFindings);
+
+  const ghServer = await startFakeGitHub((gh) => {
+    seedBaseContext(gh, reviewConfigYaml(aiServer.baseUrl));
+    // The head branch carries a different config. It must NOT be used for review.
+    gh.setContent('head-sha-000002', '.github/protocol.yml', reviewConfigYaml(aiServer.baseUrl, { policy: 'approve_when_clean', aiEnabled: false }));
+    gh.setContent('head-sha-000002', 'src/app.ts', appContent(true, true));
+    gh.addIssue({
+      number: 7,
+      title: 'Find user query returns wrong rows',
+      body: 'The user lookup returns unrelated rows when the name is missing.',
+      labels: ['bug']
+    });
+    gh.addCheckRun('head-sha-000002', { name: 'unit-tests', status: 'completed', conclusion: 'success' });
+    const files: FakePullFile[] = [
+      { filename: 'src/app.ts', status: 'added', additions: 6, patch: appPatch(true, true) }
+    ];
+    gh.addPull({
+      number: 1,
+      title: 'Add user lookup',
+      body: 'Fixes #7\n\nAdds a user lookup helper.',
+      baseSha: gh.mainSha,
+      headSha: 'head-sha-000002',
+      files
+    });
+  });
+
+  try {
+    const first = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, 'head-sha-000002'),
+      sleepFn: async () => {}
+    });
+
+    assert.equal(first.ok, true);
+    assert.equal(first.mode, 'review');
+    assert.equal(first.skipped, false);
+    assert.ok(first.review);
+    assert.equal(first.review.reviewEvent, 'COMMENT', 'base config policy is comment; head config must be ignored');
+    assert.equal(first.review.checkConclusion, 'failure');
+    assert.equal(first.review.openCount, 3);
+    assert.equal(first.review.inlineComments, 3);
+    assert.equal(first.review.aiStatus?.used, true);
+    assert.equal(first.review.aiStatus?.providers[0]?.provider, 'custom');
+    assert.equal(ghServer.gh.reviews.get(1)?.length, 1);
+
+    const review = ghServer.gh.reviews.get(1)?.[0];
+    assert.ok(review);
+    assert.match(review.body, /## PRØTOCOL Review/);
+    assert.match(review.body, /unit-tests: completed\/success/);
+    assert.match(review.body, /The change needs attention before merge\./);
+    const state = parseStateMarker(review.body);
+    assert.ok(state);
+    assert.equal(state.headSha, 'head-sha-000002');
+    assert.equal(state.findings.filter((item) => item.status === 'open').length, 3);
+
+    const comments = ghServer.gh.reviewComments.get(1) ?? [];
+    assert.equal(comments.length, 3);
+    const byLine = new Map(comments.map((comment) => [comment.line, comment]));
+    assert.match(byLine.get(3)?.body ?? '', /deterministic finding/);
+    assert.match(byLine.get(3)?.body ?? '', /SQL text is built with template interpolation/);
+    assert.match(byLine.get(4)?.body ?? '', /AI suggestion · unconfirmed/);
+    assert.match(byLine.get(5)?.body ?? '', /GitHub access token appears/);
+    assert.ok(comments.every((comment) => comment.side === 'RIGHT'));
+    assert.ok(comments.every((comment) => !comment.body.includes(SECRET_TOKEN)));
+    assert.ok(comments.every((comment) => !comment.body.includes('test-ai-key')));
+    assert.ok(comments.every((comment) => !comment.body.includes('test-github-token')));
+
+    const prompt = chatPrompt(aiServer.ai.chatBodies[0]!);
+    assert.ok(prompt.includes('untrusted_repository_data'));
+    assert.ok(prompt.includes('Find user query returns wrong rows'));
+    assert.ok(prompt.includes('buildQuery'), 'related context from src/helper.ts is included');
+    assert.ok(prompt.includes('src/app.test.ts'), 'related test file is included');
+    assert.ok(!prompt.includes(SECRET_TOKEN), 'secret value is redacted before the AI request');
+    assert.ok(!prompt.includes('test-github-token'));
+    assert.ok(!prompt.includes('test-ai-key'));
+
+    const protocolCheck = (ghServer.gh.checkRuns.get('head-sha-000002') ?? []).find((check) => check.name === 'PRØTOCOL / Review');
+    assert.ok(protocolCheck);
+    assert.equal(protocolCheck.conclusion, 'failure');
+
+    const outputs = await readFile(outputPath, 'utf8');
+    assert.match(outputs, /findings_count=3/);
+    assert.match(outputs, /check_conclusion=failure/);
+    assert.match(outputs, /review_event=COMMENT/);
+    const summary = await readFile(summaryPath, 'utf8');
+    assert.match(summary, /PRØTOCOL Review/);
+    assert.ok(ghServer.gh.requestLog.some((request) => request.path.endsWith('/contents/.github/protocol.yml') && request.query.ref === ghServer.gh.mainSha));
+
+    // The same commit must not be reviewed twice.
+    const repeated = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, 'head-sha-000002'),
+      sleepFn: async () => {}
+    });
+    assert.equal(repeated.skipped, true);
+    assert.match(repeated.reason ?? '', /already reviewed/);
+    assert.equal(ghServer.gh.reviews.get(1)?.length, 1);
+    assert.equal((ghServer.gh.checkRuns.get('head-sha-000002') ?? []).filter((check) => check.name === 'PRØTOCOL / Review').length, 1);
+
+    // Second commit resolves the secret and AI finding; the SQL finding is suppressed as a duplicate inline comment.
+    aiFindings = [];
+    const head3 = 'head-sha-000003';
+    ghServer.gh.setContent(head3, 'src/app.ts', appContent(false, false));
+    ghServer.gh.addPull({
+      number: 1,
+      title: 'Add user lookup',
+      body: 'Fixes #7\n\nAdds a user lookup helper.',
+      baseSha: ghServer.gh.mainSha,
+      headSha: head3,
+      files: [{ filename: 'src/app.ts', status: 'added', additions: 5, patch: appPatch(false, false) }]
+    });
+    const second = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: { action: 'synchronize', pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: head3 } } },
+      sleepFn: async () => {}
+    });
+    assert.equal(second.mode, 'review');
+    assert.ok(second.review);
+    assert.equal(second.review.resolvedFindings, 2);
+    assert.equal(second.review.inlineComments, 0, 'existing deterministic finding is not posted again');
+    assert.equal(second.review.openCount, 1);
+    assert.equal(second.review.checkConclusion, 'failure', 'the still-open high finding keeps the check failing');
+    assert.equal(ghServer.gh.reviews.get(1)?.length, 2);
+    const review2 = ghServer.gh.reviews.get(1)?.[1];
+    assert.ok(review2);
+    assert.match(review2.body, /Resolved since the previous review/);
+    assert.equal(ghServer.gh.reviewComments.get(1)?.length, 3, 'no duplicate inline comments were posted');
+    const state2 = parseStateMarker(review2.body);
+    assert.ok(state2);
+    assert.equal(state2.findings.find((item) => item.ruleId === 'protocol/secret-scan/github-token')?.status, 'resolved');
+    assert.equal(state2.findings.find((item) => item.source === 'ai')?.status, 'resolved');
+    assert.equal(state2.findings.find((item) => item.ruleId === 'protocol/pattern/sql-template-interpolation')?.status, 'open');
+
+    // Third commit reintroduces the removed secret: it must be flagged as a regression.
+    const head4 = 'head-sha-000004';
+    ghServer.gh.setContent(head4, 'src/app.ts', appContent(true, false));
+    ghServer.gh.addPull({
+      number: 1,
+      title: 'Add user lookup',
+      body: 'Fixes #7\n\nAdds a user lookup helper.',
+      baseSha: ghServer.gh.mainSha,
+      headSha: head4,
+      files: [{ filename: 'src/app.ts', status: 'added', additions: 5, patch: appPatch(true, false) }]
+    });
+    const third = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: { action: 'synchronize', pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: head4 } } },
+      sleepFn: async () => {}
+    });
+    assert.ok(third.review);
+    assert.equal(third.review.inlineComments, 1);
+    const review3 = ghServer.gh.reviews.get(1)?.[2];
+    assert.ok(review3);
+    assert.match(review3.body, /Regression/);
+    const lastComment = ghServer.gh.reviewComments.get(1)?.at(-1);
+    assert.ok(lastComment);
+    assert.match(lastComment.body, /Regression:\*\* this finding was previously reported as resolved/);
+    assert.equal(lastComment.line, 4);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('provider outages do not stop deterministic checks or review posting', async () => {
+  const aiServer = await startFakeAI({ onChat: () => ({ status: 500, raw: { error: { message: 'upstream down' } } }) });
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-review-outage-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  const ghServer = await startFakeGitHub((gh) => {
+    seedBaseContext(gh, reviewConfigYaml(aiServer.baseUrl));
+    gh.setContent('head-outage-1', 'src/secret.ts', `export const leaked = '${SECRET_TOKEN}';\n`);
+    gh.addPull({
+      number: 2,
+      title: 'Add secret accidentally',
+      body: 'No linked issue.',
+      baseSha: gh.mainSha,
+      headSha: 'head-outage-1',
+      files: [{ filename: 'src/secret.ts', status: 'added', additions: 1, patch: `@@ -0,0 +1,1 @@\n+export const leaked = '${SECRET_TOKEN}';` }]
+    });
+  });
+  try {
+    const result = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, 'head-outage-1', 2),
+      sleepFn: async () => {}
+    });
+    assert.equal(result.mode, 'review');
+    assert.ok(result.review);
+    assert.equal(result.review.aiStatus?.used, false);
+    assert.equal(result.review.aiStatus?.providers[0]?.outcome, 'error');
+    assert.equal(result.review.aiStatus?.providers[0]?.cause, 'provider');
+    assert.equal(result.review.openCount, 1);
+    assert.equal(result.review.checkConclusion, 'failure');
+    assert.equal(ghServer.gh.reviews.get(2)?.length, 1);
+    const body = ghServer.gh.reviews.get(2)?.[0]?.body ?? '';
+    assert.match(body, /AI: unavailable for this run/);
+    assert.match(body, /Deterministic finding/);
+    assert.match(body, /provider-imposed/);
+    assert.equal(ghServer.gh.reviewComments.get(2)?.length, 1);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('review policies: approve clean PRs and fall back when GitHub rejects request-changes', async () => {
+  const aiServer = await startFakeAI();
+  aiServer.ai.onChat = () => reviewResponse([]);
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-review-policy-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+
+  const ghServer = await startFakeGitHub((gh) => {
+    seedBaseContext(gh, reviewConfigYaml(aiServer.baseUrl, { policy: 'approve_when_clean' }));
+    gh.setContent('head-clean-1', 'src/clean.ts', 'export const answer = 42;\n');
+    gh.addPull({
+      number: 3,
+      title: 'Add constant',
+      body: 'Safe change.',
+      baseSha: gh.mainSha,
+      headSha: 'head-clean-1',
+      files: [{ filename: 'src/clean.ts', status: 'added', additions: 1, patch: '@@ -0,0 +1,1 @@\n+export const answer = 42;' }]
+    });
+    gh.addPull({
+      number: 4,
+      title: 'Request changes target',
+      body: 'Introduces SQL interpolation.',
+      baseSha: gh.mainSha,
+      headSha: 'head-clean-1',
+      files: [
+        {
+          filename: 'src/clean.ts',
+          status: 'added',
+          additions: 1,
+          patch: '@@ -0,0 +1,1 @@\n+const q = db.query(`SELECT * FROM t WHERE id = ${id}`);'
+        }
+      ]
+    });
+  });
+  try {
+    const approved = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, 'head-clean-1', 3),
+      sleepFn: async () => {}
+    });
+    assert.ok(approved.review);
+    assert.equal(approved.review.reviewEvent, 'APPROVE');
+    assert.equal(approved.review.checkConclusion, 'success');
+    assert.equal(approved.review.openCount, 0);
+    assert.equal(ghServer.gh.reviews.get(3)?.[0]?.event, 'APPROVE');
+
+    // Configure request_changes for PR 4; fake GitHub rejects the event and PRØTOCOL must fall back to COMMENT.
+    ghServer.gh.setContent(ghServer.gh.mainSha, '.github/protocol.yml', reviewConfigYaml(aiServer.baseUrl, { policy: 'request_changes' }));
+    ghServer.gh.setContent('head-clean-1', 'src/clean.ts', 'const q = db.query(`SELECT * FROM t WHERE id = ${id}`);\n');
+    ghServer.gh.rejectReviewEvents.add('REQUEST_CHANGES');
+    const changed = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: { action: 'opened', pull_request: { number: 4, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-clean-1' } } },
+      sleepFn: async () => {}
+    });
+    assert.ok(changed.review);
+    assert.equal(changed.review.reviewEvent, 'COMMENT');
+    assert.equal(changed.review.checkConclusion, 'failure');
+    const fallbackReview = ghServer.gh.reviews.get(4)?.[0];
+    assert.ok(fallbackReview);
+    assert.equal(fallbackReview.event, 'COMMENT');
+    assert.match(fallbackReview.body, /policy event was rejected by GitHub/);
+    assert.equal(fallbackReview.comments.length, 1);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('unsupported pull request and issue actions are skipped before any write', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-skip-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  const ghServer = await startFakeGitHub((gh) => seedBaseContext(gh, reviewConfigYaml('http://127.0.0.1:1/v1')));
+  try {
+    const closed = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: { action: 'closed', pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'x' } } }
+    });
+    assert.equal(closed.skipped, true);
+    assert.match(closed.reason ?? '', /not supported/);
+
+    const edited = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath, { INPUT_MODE: 'issues' }),
+      eventName: 'issues',
+      eventPayload: { action: 'edited', issue: { number: 1 } }
+    });
+    assert.equal(edited.skipped, true);
+    assert.match(edited.reason ?? '', /only issues\.opened/);
+    assert.equal(ghServer.gh.requestLog.length, 0, 'skipped events make no API calls');
+  } finally {
+    await ghServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});

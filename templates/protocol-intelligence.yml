@@ -1,0 +1,20 @@
+# PRØTOCOL — repository intelligence caller for the reusable workflow.
+# Copy to .github/workflows/protocol-intelligence.yml.
+name: PRØTOCOL Repository Intelligence
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  protocol:
+    permissions:
+      contents: read
+      pull-requests: read
+      # Remove issues: write if repository_intelligence.publish_report is false.
+      issues: write
+    uses: XiONDiGiTaL/protocol/.github/workflows/intelligence.yml@v1
+    secrets: inherit

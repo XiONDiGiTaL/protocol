@@ -1,0 +1,61 @@
+name: 'PRØTOCOL'
+description: 'Every change has a standard. Every review enforces it. GitHub-native pull request, issue and repository intelligence.'
+author: 'XiØN / XiONDiGiTaL'
+branding:
+  icon: 'shield'
+  color: 'black'
+
+inputs:
+  github_token:
+    description: 'GitHub token used for read API calls and review/check/issue writes. Use secrets.GITHUB_TOKEN with least-privilege permissions.'
+    required: true
+  ai_api_key:
+    description: 'Optional API key for the primary AI provider. Prefer provider-specific secrets and never commit keys.'
+    required: false
+    default: ''
+  ai_provider:
+    description: 'Optional override for pull_requests.ai.provider (openrouter, groq, or custom).'
+    required: false
+    default: ''
+  ai_model:
+    description: 'Optional override for pull_requests.ai.model. Use auto for free-model selection.'
+    required: false
+    default: ''
+  mode:
+    description: 'auto, review, issues, or intelligence. Issue classification is rejected outside issues.opened events.'
+    required: false
+    default: 'auto'
+  pr_number:
+    description: 'Pull request number for a manual review via workflow_dispatch.'
+    required: false
+    default: ''
+  config_path:
+    description: 'Repository-relative path to the configuration file.'
+    required: false
+    default: '.github/protocol.yml'
+  force:
+    description: 'Review the same commit again even when PRØTOCOL history already contains a review for it.'
+    required: false
+    default: 'false'
+
+outputs:
+  findings_count:
+    description: 'Open findings reported by the review, or 0 for other modes.'
+  open_count:
+    description: 'Open findings after history reconciliation.'
+  review_event:
+    description: 'Review event used: COMMENT, APPROVE, REQUEST_CHANGES, or skipped.'
+  check_conclusion:
+    description: 'PRØTOCOL check conclusion: success, failure, or skipped.'
+  ai_status:
+    description: 'Plain-language AI availability status.'
+  labels_applied:
+    description: 'Comma-separated labels classified for a newly opened issue.'
+  report_path:
+    description: 'Path to the generated repository intelligence report.'
+  review_url:
+    description: 'HTML URL of the created review when available.'
+
+runs:
+  using: 'node20'
+  main: 'dist/action.cjs'

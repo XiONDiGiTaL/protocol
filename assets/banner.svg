@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 360" role="img" aria-label="PRØTOCOL — Every change has a standard. Every review enforces it.">
+  <defs>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#1b2028" stroke-width="1"/>
+    </pattern>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ff4d3d" stop-opacity="1"/>
+      <stop offset="0.45" stop-color="#ff4d3d" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#ff4d3d" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1280" height="360" fill="#0b0d10"/>
+  <rect width="1280" height="360" fill="url(#grid)" opacity="0.55"/>
+  <rect x="0" y="0" width="1280" height="4" fill="url(#edge)"/>
+
+  <g font-family="'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" fill="#f2f4f8">
+    <text x="64" y="88" font-size="15" letter-spacing="5" fill="#8b95a5">GITHUB-NATIVE REVIEW SYSTEM</text>
+    <text x="64" y="198" font-size="112" font-weight="800" letter-spacing="2">PRØTOCOL<tspan fill="#ff4d3d">.</tspan></text>
+    <rect x="64" y="226" width="106" height="5" fill="#ff4d3d"/>
+    <text x="64" y="288" font-size="27" font-weight="600" fill="#d8dde6">Every change has a standard. Every review enforces it.</text>
+    <text x="64" y="332" font-size="14" letter-spacing="3" fill="#6f7a8a">PULL REQUEST REVIEW · ISSUE CLASSIFICATION · REPOSITORY INTELLIGENCE</text>
+  </g>
+
+  <g font-family="'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" text-anchor="end" fill="#6f7a8a">
+    <text x="1216" y="84" font-size="13" letter-spacing="3">XiØN / XiONDiGiTaL</text>
+    <text x="1216" y="322" font-size="12" letter-spacing="2" fill="#3f4856">APACHE-2.0 · NO HOSTED SERVICE</text>
+  </g>
+
+  <g stroke="#2a313c" stroke-width="1" fill="none">
+    <path d="M1010 110h206"/>
+    <path d="M1010 110v96"/>
+    <path d="M1084 110v64"/>
+    <path d="M1158 110v64"/>
+    <path d="M1216 110v96"/>
+  </g>
+  <g fill="#ff4d3d">
+    <circle cx="1010" cy="206" r="3"/>
+    <circle cx="1084" cy="174" r="3"/>
+    <circle cx="1158" cy="174" r="3"/>
+    <circle cx="1216" cy="206" r="3"/>
+  </g>
+  <g fill="#8b95a5" font-family="'JetBrains Mono', 'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace" font-size="11" text-anchor="middle">
+    <text x="1010" y="228">opened</text>
+    <text x="1084" y="150">diff</text>
+    <text x="1158" y="150">verify</text>
+    <text x="1216" y="228">enforce</text>
+  </g>
+</svg>

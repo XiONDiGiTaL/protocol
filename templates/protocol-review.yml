@@ -1,0 +1,35 @@
+# PRØTOCOL — pull request review caller for the reusable workflow.
+# Copy to .github/workflows/protocol-review.yml.
+#
+# The reusable workflow runs XiONDiGiTaL/protocol@v1 directly. It does not
+# check out pull request code.
+name: PRØTOCOL Review
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to review.'
+        required: true
+        type: string
+      force:
+        description: 'Review the same commit again.'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  protocol:
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    uses: XiONDiGiTaL/protocol/.github/workflows/review.yml@v1
+    with:
+      pr_number: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
+      force: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+    secrets: inherit

@@ -1,0 +1,67 @@
+name: PRØTOCOL Review (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      ai_provider:
+        description: 'Optional override for pull_requests.ai.provider.'
+        required: false
+        type: string
+        default: ''
+      ai_model:
+        description: 'Optional override for pull_requests.ai.model.'
+        required: false
+        type: string
+        default: ''
+      pr_number:
+        description: 'Pull request number for a manual review.'
+        required: false
+        type: string
+        default: ''
+      config_path:
+        description: 'Repository-relative configuration path.'
+        required: false
+        type: string
+        default: '.github/protocol.yml'
+      force:
+        description: 'Review the same commit again.'
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      AI_API_KEY:
+        required: false
+      OPENROUTER_API_KEY:
+        required: false
+      GROQ_API_KEY:
+        required: false
+      PROTOCOL_AI_API_KEY:
+        required: false
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      github.event_name == 'pull_request' ||
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      - name: Run PRØTOCOL review
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          ai_provider: ${{ inputs.ai_provider }}
+          ai_model: ${{ inputs.ai_model }}
+          mode: review
+          pr_number: ${{ inputs.pr_number }}
+          config_path: ${{ inputs.config_path }}
+          force: ${{ inputs.force }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}

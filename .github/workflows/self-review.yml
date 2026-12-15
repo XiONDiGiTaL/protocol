@@ -1,0 +1,43 @@
+name: PRØTOCOL Self Review
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: 'Pull request number to review.'
+        required: true
+        type: string
+      force:
+        description: 'Review the same commit again.'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' && inputs.pr_number != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: write
+    steps:
+      # No checkout of pull request code: the action runs from the pinned tag.
+      - name: Run PRØTOCOL on this repository
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          mode: review
+          pr_number: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
+          force: ${{ github.event_name == 'workflow_dispatch' && inputs.force || false }}
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}

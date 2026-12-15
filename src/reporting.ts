@@ -1,0 +1,442 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
+import {
+  CATEGORIES,
+  SEVERITIES,
+  severityRank,
+  type Category,
+  type ClassifiedFinding,
+  type ExistingCheck,
+  type Finding,
+  type IssueMarker,
+  type ReviewState,
+  type ReviewStateFinding,
+  type Severity,
+  type AIStatus,
+  type ToolStatus
+} from './types.js';
+import type { ProtocolConfig } from './config.js';
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  isRecord,
+  sanitizeModelText,
+  shortSha,
+  truncate
+} from './util.js';
+
+const STATE_MARKER = /<!--\s*protocol:state:(v[12]):([A-Za-z0-9_-]+)\s*-->/g;
+const ISSUE_MARKER = /<!--\s*protocol:issue:v1:([A-Za-z0-9_-]+)\s*-->/g;
+export const INTELLIGENCE_MARKER = '<!-- protocol:intelligence:v1 -->';
+
+export function encodeStateMarker(state: ReviewState): string {
+  let working = compactState(state);
+  let payload = deflateRawSync(Buffer.from(JSON.stringify(working), 'utf8')).toString('base64url');
+  while (payload.length > 28_000 && working.findings.length > 1) {
+    const resolvedIndex = working.findings.findIndex((item) => item.status === 'resolved');
+    if (resolvedIndex >= 0) {
+      working = { ...working, findings: working.findings.filter((_, index) => index !== resolvedIndex) };
+    } else {
+      working = {
+        ...working,
+        findings: working.findings.map((item) => ({
+          ...item,
+          description: truncate(item.description, 160),
+          recommendation: truncate(item.recommendation, 160)
+        }))
+      };
+      const secondPass = deflateRawSync(Buffer.from(JSON.stringify(working), 'utf8')).toString('base64url');
+      if (secondPass.length <= 28_000) {
+        payload = secondPass;
+        break;
+      }
+      working = { ...working, findings: working.findings.slice(0, Math.max(1, working.findings.length - 10)) };
+    }
+    payload = deflateRawSync(Buffer.from(JSON.stringify(working), 'utf8')).toString('base64url');
+  }
+  return `<!-- protocol:state:v2:${payload} -->`;
+}
+
+function compactState(state: ReviewState): ReviewState {
+  return {
+    ...state,
+    findings: state.findings.slice(0, 100).map((item) => ({
+      ...item,
+      description: truncate(item.description, 500),
+      recommendation: truncate(item.recommendation, 500)
+    }))
+  };
+}
+
+function parseStateFinding(value: unknown): ReviewStateFinding | null {
+  if (!isRecord(value)) return null;
+  if (
+    typeof value.fingerprint !== 'string' ||
+    (value.source !== 'deterministic' && value.source !== 'ai') ||
+    typeof value.category !== 'string' ||
+    !CATEGORIES.includes(value.category as Category) ||
+    typeof value.severity !== 'string' ||
+    !SEVERITIES.includes(value.severity as Severity) ||
+    typeof value.path !== 'string' ||
+    typeof value.line !== 'number' ||
+    typeof value.description !== 'string' ||
+    typeof value.recommendation !== 'string' ||
+    typeof value.confidence !== 'number' ||
+    typeof value.firstSeenSha !== 'string' ||
+    typeof value.lastSeenSha !== 'string' ||
+    (value.status !== 'open' && value.status !== 'resolved' && value.status !== 'false_positive')
+  ) {
+    return null;
+  }
+  return {
+    fingerprint: value.fingerprint,
+    source: value.source,
+    category: value.category as Category,
+    severity: value.severity as Severity,
+    path: value.path,
+    line: value.line,
+    ...(typeof value.endLine === 'number' ? { endLine: value.endLine } : {}),
+    description: value.description,
+    recommendation: value.recommendation,
+    confidence: value.confidence,
+    ...(typeof value.ruleId === 'string' ? { ruleId: value.ruleId } : {}),
+    firstSeenSha: value.firstSeenSha,
+    lastSeenSha: value.lastSeenSha,
+    status: value.status,
+    ...(value.regression === true ? { regression: true } : {})
+  };
+}
+
+export function parseStateMarker(body: string): ReviewState | null {
+  const matches = [...body.matchAll(STATE_MARKER)];
+  const last = matches[matches.length - 1];
+  if (!last?.[1] || !last[2]) return null;
+  try {
+    const raw =
+      last[1] === 'v2'
+        ? inflateRawSync(Buffer.from(last[2], 'base64url'), { maxOutputLength: 250_000 }).toString('utf8')
+        : base64UrlDecode(last[2]);
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || parsed.version !== 1) return null;
+    if (typeof parsed.headSha !== 'string' || typeof parsed.reviewedAt !== 'string') return null;
+    if (!Array.isArray(parsed.findings)) return null;
+    const findings = parsed.findings
+      .map(parseStateFinding)
+      .filter((item): item is ReviewStateFinding => item !== null);
+    return {
+      version: 1,
+      headSha: parsed.headSha,
+      reviewedAt: parsed.reviewedAt,
+      run: typeof parsed.run === 'number' && Number.isInteger(parsed.run) ? parsed.run : 1,
+      findings
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function findLatestReviewState(
+  reviews: Array<Record<string, unknown>>,
+  trustedLogin?: string | null
+): ReviewState | null {
+  for (let index = reviews.length - 1; index >= 0; index -= 1) {
+    const review = reviews[index];
+    if (!review || typeof review.body !== 'string') continue;
+    const user = isRecord(review.user) ? review.user : {};
+    const login = typeof user.login === 'string' ? user.login : '';
+    const type = typeof user.type === 'string' ? user.type : '';
+    // When the token cannot call /user (common for the default GITHUB_TOKEN),
+    // only bot-authored reviews are trusted for history. Human authors are
+    // matched by exact login when /user succeeded.
+    const trusted = trustedLogin
+      ? login === trustedLogin ||
+        (trustedLogin === 'github-actions[bot]' && type === 'Bot' && login.endsWith('[bot]'))
+      : type === 'Bot' && login.endsWith('[bot]');
+    if (!trusted) continue;
+    const state = parseStateMarker(review.body);
+    if (state) return state;
+  }
+  return null;
+}
+
+export function encodeIssueMarker(marker: IssueMarker): string {
+  const payload = base64UrlEncode(JSON.stringify(marker));
+  return `<!-- protocol:issue:v1:${payload} -->`;
+}
+
+export function parseIssueMarker(body: string): IssueMarker | null {
+  const matches = [...body.matchAll(ISSUE_MARKER)];
+  const last = matches[matches.length - 1];
+  if (!last?.[1]) return null;
+  try {
+    const parsed: unknown = JSON.parse(base64UrlDecode(last[1]));
+    if (!isRecord(parsed) || parsed.version !== 1) return null;
+    if (typeof parsed.issue !== 'number' || !Array.isArray(parsed.labels)) return null;
+    return {
+      version: 1,
+      issue: parsed.issue,
+      labels: parsed.labels.filter((label): label is string => typeof label === 'string'),
+      ...(typeof parsed.component === 'string' ? { component: parsed.component } : {}),
+      ...(typeof parsed.summary === 'string' ? { summary: parsed.summary } : {}),
+      classifiedAt: typeof parsed.classifiedAt === 'string' ? parsed.classifiedAt : '',
+      sha: typeof parsed.sha === 'string' ? parsed.sha : ''
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function findIssueMarker(comments: Array<Record<string, unknown>>): IssueMarker | null {
+  for (const comment of comments) {
+    if (typeof comment.body !== 'string') continue;
+    const marker = parseIssueMarker(comment.body);
+    if (marker) return marker;
+  }
+  return null;
+}
+
+function severityLabel(severity: Severity): string {
+  return severity.charAt(0).toUpperCase() + severity.slice(1);
+}
+
+function sourceLabel(source: Finding['source']): string {
+  return source === 'deterministic' ? 'deterministic tool' : 'AI suggestion (unconfirmed)';
+}
+
+function fencedBlock(content: string, language: string): string {
+  let fence = '```';
+  while (content.includes(fence)) fence += '`';
+  return `${fence}${language}\n${content}\n${fence}`;
+}
+
+export function formatInlineComment(classified: ClassifiedFinding): string {
+  const { finding } = classified;
+  const lines: string[] = [];
+  const badge = finding.source === 'deterministic' ? 'deterministic finding' : 'AI suggestion · unconfirmed';
+  lines.push(`**${severityLabel(finding.severity)} · ${finding.category} · ${badge}**`);
+  if (classified.state === 'regression') {
+    lines.push('', '**Regression:** this finding was previously reported as resolved.');
+  }
+  lines.push('', finding.description, '', finding.explanation);
+  lines.push('', `**Consequences:** ${finding.consequences}`);
+  lines.push('', `**Recommendation:** ${finding.recommendation}`);
+  lines.push('', `**Confidence:** ${Math.round(finding.confidence * 100)}%${finding.ruleId ? ` · Rule: \`${sanitizeModelText(finding.ruleId, 120)}\`` : ''}`);
+  if (finding.evidence) {
+    const evidence = sanitizeModelText(finding.evidence, 400);
+    if (evidence) lines.push('', '**Observed code:**', '', fencedBlock(evidence, 'text'));
+  }
+  if (finding.suggestedPatch) {
+    lines.push('', '<details><summary>Suggested patch (review before applying)</summary>', '', fencedBlock(finding.suggestedPatch, 'diff'), '', '</details>');
+  }
+  lines.push(
+    '',
+    `<sub>Line and file were validated against the pull request diff before posting. Fingerprint: \`${finding.fingerprint}\`</sub>`
+  );
+  return truncate(lines.join('\n'), 12_000);
+}
+
+function checkEmoji(conclusion: string | null): string {
+  if (!conclusion) return 'pending';
+  if (['success', 'neutral', 'skipped'].includes(conclusion)) return conclusion;
+  if (['failure', 'cancelled', 'timed_out', 'action_required', 'startup_failure'].includes(conclusion)) return conclusion;
+  return conclusion;
+}
+
+function describeStatus(status: ToolStatus): string {
+  const detail = status.detail ? ` — ${status.detail}` : '';
+  return `\`${status.name}\`: ${status.status}${detail}`;
+}
+
+function describeAIStatus(status: AIStatus): string[] {
+  const lines: string[] = [];
+  if (!status.enabled) {
+    lines.push('- AI: disabled in configuration.');
+    return lines;
+  }
+  if (status.used) {
+    const good = [...status.providers].reverse().find((provider) => provider.outcome === 'success');
+    lines.push(`- AI: available (${good?.provider ?? 'provider'}${good?.model ? ` / \`${good.model}\`` : ''}).`);
+    if (status.detail) lines.push(`  - ${status.detail}`);
+  } else {
+    lines.push('- AI: unavailable for this run. Deterministic analysis still ran. AI findings require human validation and are not confirmed defects.');
+    if (status.detail) lines.push(`  - ${status.detail}`);
+  }
+  for (const provider of status.providers) {
+    const causeLabel =
+      provider.cause === 'provider'
+        ? 'provider-imposed'
+        : provider.cause === 'configuration'
+          ? 'configuration'
+          : provider.cause === 'protocol'
+            ? 'PRØTOCOL validation'
+            : 'status';
+    lines.push(
+      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ''}: ${provider.outcome} (${causeLabel})${provider.detail ? ` — ${provider.detail}` : ''}`
+    );
+  }
+  return lines;
+}
+
+export function formatReviewSummary(input: {
+  classified: ClassifiedFinding[];
+  state: ReviewState;
+  headSha: string;
+  aiStatus: AIStatus;
+  toolStatuses: ToolStatus[];
+  checks: ExistingCheck[];
+  config: ProtocolConfig;
+  aiSummary?: string;
+  reviewEvent: string;
+  checkConclusion: string;
+  skippedSensitive: string[];
+}): string {
+  const { classified, state, headSha, config } = input;
+  const open = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
+  const resolved = classified.filter((item) => item.state === 'resolved');
+  const knownFalsePositives = state.findings.filter((item) => item.status === 'false_positive').length;
+  const counts = Object.fromEntries(SEVERITIES.map((severity) => [severity, 0])) as Record<Severity, number>;
+  for (const item of open) counts[item.finding.severity] += 1;
+  const newCount = classified.filter((item) => item.state === 'new').length;
+  const existingCount = classified.filter((item) => item.state === 'existing' || item.state === 'persisting').length;
+  const regressionCount = classified.filter((item) => item.state === 'regression').length;
+  const aiCount = open.filter((item) => item.finding.source === 'ai').length;
+  const deterministicCount = open.filter((item) => item.finding.source === 'deterministic').length;
+
+  const lines: string[] = [];
+  lines.push('## PRØTOCOL Review');
+  lines.push('');
+  lines.push(`**Reviewed commit:** \`${shortSha(headSha)}\` · **Review run:** ${state.run}`);
+  lines.push(
+    `**Outcome:** ${open.length === 0 ? 'No actionable findings detected' : `${open.length} open finding(s)`} · Review event: \`${input.reviewEvent}\` · Check: \`${input.checkConclusion}\``
+  );
+  lines.push('');
+  lines.push('Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.');
+  if (config.pull_requests.review.duplicate_suppression) {
+    lines.push('Previously reported open findings are not posted as duplicate inline comments. Resolved findings are tracked across commits.');
+  }
+  lines.push('');
+
+  lines.push('### Findings by severity');
+  lines.push('');
+  lines.push('| Severity | Open |');
+  lines.push('| --- | ---: |');
+  for (const severity of SEVERITIES) {
+    lines.push(`| ${severityLabel(severity)} | ${counts[severity]} |`);
+  }
+  lines.push('');
+  lines.push(
+    `New: **${newCount}** · Previously reported: **${existingCount}** · Regressions: **${regressionCount}** · Deterministic open: **${deterministicCount}** · AI open: **${aiCount}** · Known false positives suppressed: **${knownFalsePositives}**`
+  );
+  lines.push('');
+
+  if (input.aiSummary) {
+    lines.push('### AI review summary');
+    lines.push('');
+    lines.push(sanitizeModelText(input.aiSummary, 2_000));
+    lines.push('');
+  }
+
+  if (open.length > 0) {
+    lines.push('### Open findings');
+    lines.push('');
+    const ordered = [...open].sort((a, b) => {
+      const bySeverity = severityRank(a.finding.severity) - severityRank(b.finding.severity);
+      if (bySeverity !== 0) return bySeverity;
+      return a.finding.path.localeCompare(b.finding.path) || a.finding.line - b.finding.line;
+    });
+    const listed = ordered.slice(0, 40);
+    for (const item of listed) {
+      const { finding } = item;
+      const tag = sanitizeModelText(
+        `${severityLabel(finding.severity)} · ${finding.category} · ${sourceLabel(finding.source)}${item.state === 'regression' ? ' · regression' : ''}${finding.inline ? '' : ' · summary only'}`,
+        140
+      );
+      lines.push(`- **${tag}** — \`${sanitizeModelText(finding.path, 200)}:${finding.line}\`: ${sanitizeModelText(finding.description, 300)}`);
+    }
+    if (ordered.length > listed.length) {
+      lines.push(`- …and ${ordered.length - listed.length} more finding(s) in the repository review history.`);
+    }
+    lines.push('');
+  }
+
+  if (resolved.length > 0) {
+    lines.push('### Resolved since the previous review');
+    lines.push('');
+    for (const item of resolved.slice(0, 20)) {
+      const finding = item.finding;
+      lines.push(`- \`${sanitizeModelText(finding.path, 200)}:${finding.line}\` — ${sanitizeModelText(finding.description, 240)}`);
+    }
+    if (resolved.length > 20) lines.push(`- …and ${resolved.length - 20} more resolved finding(s).`);
+    lines.push('');
+  }
+
+  lines.push('### Tests and existing checks');
+  lines.push('');
+  if (input.checks.length === 0) {
+    lines.push('- No existing check runs were visible on this commit when the review ran.');
+  } else {
+    for (const check of input.checks.slice(0, 25)) {
+      lines.push(`- ${sanitizeModelText(check.name, 120)}: ${check.status}/${checkEmoji(check.conclusion)}`);
+    }
+    if (input.checks.length > 25) lines.push(`- …and ${input.checks.length - 25} more check(s).`);
+  }
+  lines.push('PRØTOCOL does not run untrusted pull request code. It reports the existing CI check runs it can see for the reviewed commit.');
+  lines.push('');
+
+  lines.push('### Analysis status');
+  lines.push('');
+  for (const tool of input.toolStatuses) lines.push(`- ${describeStatus(tool)}`);
+  lines.push(...describeAIStatus(input.aiStatus));
+  if (input.skippedSensitive.length > 0) {
+    lines.push(`- Sensitive file content was omitted from the AI prompt: ${input.skippedSensitive.slice(0, 10).map((path) => `\`${sanitizeModelText(path, 120)}\``).join(', ')}${input.skippedSensitive.length > 10 ? ', …' : ''}`);
+  }
+  lines.push('');
+
+  lines.push('### Areas needing human attention');
+  lines.push('');
+  const attention: string[] = [];
+  const critical = open.filter((item) => item.finding.severity === 'critical').length;
+  const high = open.filter((item) => item.finding.severity === 'high').length;
+  if (critical > 0) attention.push(`${critical} critical finding(s) require attention before merge.`);
+  if (high > 0) attention.push(`${high} high-severity finding(s) require attention before merge.`);
+  if (aiCount > 0) attention.push(`${aiCount} AI suggestion(s) need validation against the code and tests.`);
+  const failedChecks = input.checks.filter((check) => ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(check.conclusion ?? ''));
+  if (failedChecks.length > 0) attention.push(`${failedChecks.length} existing check(s) did not pass: ${failedChecks.slice(0, 5).map((check) => check.name).join(', ')}.`);
+  if (!input.aiStatus.used && input.aiStatus.enabled) attention.push('AI analysis was unavailable; deterministic results are complete for the tools that ran, but AI review is missing.');
+  const failedTools = input.toolStatuses.filter((tool) => tool.status === 'failed');
+  if (failedTools.length > 0) attention.push(`Analysis tool failure(s): ${failedTools.map((tool) => tool.name).join(', ')}.`);
+  if (attention.length === 0) attention.push('No extra human attention flags beyond the findings above.');
+  for (const item of attention) lines.push(`- ${item}`);
+  lines.push('');
+  lines.push('---');
+  lines.push(`<sub>PRØTOCOL analysis is advisory. No pull request was merged and no suggested patch was committed automatically.</sub>`);
+  lines.push('');
+  const marker = encodeStateMarker(state);
+  const body = truncate(lines.join('\n'), Math.max(1_000, 63_000 - marker.length));
+  return `${body}\n${marker}`;
+}
+
+export function formatIssueClassificationComment(input: {
+  labels: string[];
+  marker: IssueMarker;
+  summary?: string;
+}): string {
+  const labelList = input.labels.map((label) => `\`${label}\``).join(', ');
+  const plural = input.labels.length === 1 ? 'label' : 'labels';
+  const reason = input.summary ? ` based on the issue report: ${sanitizeModelText(input.summary, 400)}` : ' based on the reported problem.';
+  const lines = [
+    `PRØTOCOL classified this issue with the ${plural} ${labelList}${reason.endsWith('.') ? reason : `${reason}.`}`,
+    '',
+    '<sub>Automatic classification of this newly opened issue only. This comment does not diagnose or resolve the issue.</sub>',
+    '',
+    encodeIssueMarker(input.marker)
+  ];
+  return lines.join('\n');
+}
+
+export function formatToolLine(status: ToolStatus): string {
+  return describeStatus(status);
+}
+
+export function formatCleanedPath(path: string): string {
+  return sanitizeModelText(path, 200);
+}

@@ -1,0 +1,35 @@
+name: PRØTOCOL Repository Intelligence (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      config_path:
+        description: 'Repository-relative configuration path.'
+        required: false
+        type: string
+        default: '.github/protocol.yml'
+
+jobs:
+  intelligence:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      # Remove issues: write when repository_intelligence.publish_report is false.
+      issues: write
+    steps:
+      - name: Generate repository intelligence report
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          mode: intelligence
+          config_path: ${{ inputs.config_path }}
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: protocol-intelligence-report
+          path: .protocol-state/protocol-report.md
+          if-no-files-found: warn
