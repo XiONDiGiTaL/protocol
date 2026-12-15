@@ -4,7 +4,7 @@
   "private": true,
   "description": "PRØTOCOL — GitHub-native pull request, issue and repository intelligence.",
   "license": "Apache-2.0",
-  "author": "XiØN / XiONDiGiTaL",
+  "author": "XiØN",
   "type": "module",
   "engines": {
     "node": ">=20"

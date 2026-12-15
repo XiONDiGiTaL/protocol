@@ -13,7 +13,7 @@ await build({
   minify: false,
   legalComments: 'none',
   banner: {
-    js: '/* PRØTOCOL v1.0.0 — Copyright 2026 XiØN / XiONDiGiTaL — Apache-2.0 */'
+    js: '/* PRØTOCOL v1.0.0 — Copyright 2026 XiØN — Apache-2.0 */'
   }
 });
 console.log('Built dist/action.cjs');

@@ -7,9 +7,9 @@
     <path d="M102 120V8H142L168 34V44L142 70H102M140 70L174 120"/>
     <!-- Ø: two open ring arcs bridged by a diagonal slash -->
     <g transform="translate(210 0)">
-      <path d="M40 8H72L104 40V68"/>
-      <path d="M72 112H40L8 80V52"/>
-      <path d="M0 6L112 116" stroke-width="20"/>
+      <path d="M72 8H40L8 40V68"/>
+      <path d="M40 112H72L104 80V52"/>
+      <path d="M112 6L0 116" stroke-width="20"/>
     </g>
     <!-- T -->
     <path d="M342 8H426M384 8V120"/>

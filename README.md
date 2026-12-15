@@ -593,11 +593,11 @@ PRØTOCOL is licensed under the **Apache License, Version 2.0**.
 - [LICENSE](LICENSE)
 - [NOTICE](NOTICE)
 
-Copyright 2026 XiØN / XiONDiGiTaL.
+Copyright 2026 XiØN.
 
 ## Credits
 
-**Created and maintained by XiØN / XiONDiGiTaL.**
+**Created and maintained by XiØN.**
 
 - GitHub: [https://github.com/XiONDiGiTaL](https://github.com/XiONDiGiTaL)
 - Project: [https://github.com/XiONDiGiTaL/protocol](https://github.com/XiONDiGiTaL/protocol)

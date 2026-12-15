@@ -1,4 +1,4 @@
-/* PRØTOCOL v1.0.0 — Copyright 2026 XiØN / XiONDiGiTaL — Apache-2.0 */
+/* PRØTOCOL v1.0.0 — Copyright 2026 XiØN — Apache-2.0 */
 "use strict";
 var __create = Object.create;
 var __defProp = Object.defineProperty;

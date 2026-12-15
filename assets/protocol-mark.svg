@@ -2,8 +2,8 @@
   <title>PRØTOCOL mark</title>
   <g transform="translate(128 128.2) scale(1.65) translate(-56 -61)" fill="none" stroke="#3f80ff" stroke-width="16" stroke-linecap="butt" stroke-linejoin="miter">
     <!-- Ø: two open ring arcs bridged by a diagonal slash -->
-    <path d="M40 8H72L104 40V68"/>
-    <path d="M72 112H40L8 80V52"/>
-    <path d="M0 6L112 116" stroke-width="20"/>
+    <path d="M72 8H40L8 40V68"/>
+    <path d="M40 112H72L104 80V52"/>
+    <path d="M112 6L0 116" stroke-width="20"/>
   </g>
 </svg>
