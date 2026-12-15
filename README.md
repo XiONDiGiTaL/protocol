@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/protocol-logo.svg" alt="PRØTOCOL wordmark" width="640">
+  <img src="assets/protocol-logo.svg?v=2" alt="PRØTOCOL wordmark" width="640">
 </p>
 
 <h1 align="center">PRØTOCOL</h1>
@@ -607,7 +607,7 @@ PRØTOCOL is an independent implementation. It does not include or derive source
 ---
 
 <p align="center">
-  <img src="assets/protocol-mark.svg" alt="PRØTOCOL mark" width="56">
+  <img src="assets/protocol-mark.svg?v=2" alt="PRØTOCOL mark" width="56">
 </p>
 
 <p align="center"><strong>PRØTOCOL</strong> · Every change has a standard. Every review enforces it.</p>
