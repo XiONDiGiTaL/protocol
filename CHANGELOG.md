@@ -17,6 +17,7 @@ All notable changes to PRØTOCOL are documented in this file.
   - Added `nvidia` as a built-in OpenAI-compatible provider using `NVIDIA_API_KEY` and `https://integrate.api.nvidia.com/v1`.
   - `model: auto` selects only the first available model from PRØTOCOL's known NVIDIA free-endpoint list. Explicit NVIDIA models must be in that list and available; unverified or unavailable models fail closed.
   - Added `NVIDIA_API_KEY` to action secret redaction and workflow/template environments, and updated configuration validation, docs, and tests.
+  - Provider chat requests use an ASCII `User-Agent` header so NVIDIA's gateway accepts them.
 - **Pull request reaction lifecycle and persistent summary comment** (`src/reactions.ts`, `src/review.ts`, `src/github.ts`)
   - Creates or identifies one PRØTOCOL summary comment marked with `<!-- protocol:pr-summary:v1 -->`, adds an in-progress 👀 reaction, and updates the same comment across commits.
   - Clean reviews get a ✅ summary badge and completion reaction; changes-required reviews get ❌ with a severity table and link to the detailed review; warning-only reviews get ⚠️ and clearly distinguish non-blocking warnings.
@@ -36,11 +37,12 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Verification
 
-- `npm run check`: typecheck, build, and 78/78 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior, plus mocked AI provider tests for free-only model selection, fallback, rate limits, invalid/missing keys, unavailable/paid models, timeouts, malformed output, secret redaction, provider health, caching, concurrency, per-operation settings, config validation, and intelligence AI availability.
+- `npm run check`: typecheck, build, and 79/79 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior, plus mocked AI provider tests for free-only model selection, fallback, rate limits, invalid/missing keys, unavailable/paid models, NVIDIA free-endpoint checks, timeouts, malformed output, secret redaction, provider health, caching, concurrency, per-operation settings, config validation, and intelligence AI availability.
 - Live-verified in GitHub Actions with repository provider secrets and a temporary manual workflow on PR #5:
   - OpenRouter run [49607864692](https://github.com/XiONDiGiTaL/protocol/actions/runs/49607864692) used `openrouter/free` through the free model router. The review reported `AI: available (openrouter / openrouter/free)` and provider outcome `success`.
   - Groq run [49608028653](https://github.com/XiONDiGiTaL/protocol/actions/runs/49608028653) used `openai/gpt-oss-120b` from the known free-tier candidate list. The review reported `AI: available (groq / openai/gpt-oss-120b)`, provider outcome `success`, and posted validated AI suggestions.
-  - Both runs used the new local action from main without checking out PR code. No key values were printed.
+  - NVIDIA run [49610576040](https://github.com/XiONDiGiTaL/protocol/actions/runs/49610576040) on PR #6 used `nvidia/nemotron-3.5-lightning-30b-a3b` from the known free-endpoint candidate list. The review reported `AI: available (nvidia / nvidia/nemotron-3.5-lightning-30b-a3b)` and provider outcome `success`.
+  - All runs used the new local action from main without checking out PR code. No key values were printed.
 - Not live-verified in this check: issue classification and repository intelligence with live provider calls, and real GitHub reaction updates against github.com. Local fake GitHub and fake OpenAI-compatible provider servers also validate the full request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges. Free provider quotas, model availability, and account policies remain provider-controlled.
 
 ## [1.0.0] - 2026-12-15
