@@ -1,8 +1,8 @@
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export type Category = 'correctness' | 'security' | 'performance' | 'maintainability' | 'testing';
 export type FindingSource = 'deterministic' | 'ai';
+export type FindingClassification = 'confirmed' | 'advisory';
 export type ReviewPolicy = 'comment' | 'approve_when_clean' | 'request_changes';
-
 export const SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'low'];
 export const CATEGORIES: readonly Category[] = [
   'correctness',
@@ -15,7 +15,6 @@ export const CATEGORIES: readonly Category[] = [
 export function severityRank(severity: Severity): number {
   return SEVERITIES.indexOf(severity);
 }
-
 export function meetsSeverity(finding: Severity, threshold: Severity | 'none'): boolean {
   if (threshold === 'none') return false;
   return severityRank(finding) <= severityRank(threshold);
@@ -27,7 +26,6 @@ export interface ToolStatus {
   detail?: string;
   findings?: number;
 }
-
 export interface ProviderStatus {
   provider: string;
   model?: string;
@@ -70,6 +68,7 @@ export interface RawFinding {
   confidence: number;
   ruleId?: string;
   evidence?: string;
+  classification?: FindingClassification;
 }
 
 export interface Finding extends RawFinding {
@@ -77,7 +76,6 @@ export interface Finding extends RawFinding {
   commitSha: string;
   inline?: boolean;
 }
-
 export type FindingState = 'new' | 'existing' | 'regression' | 'resolved' | 'persisting' | 'false_positive';
 
 export interface ClassifiedFinding {
@@ -102,6 +100,7 @@ export interface ReviewStateFinding {
   lastSeenSha: string;
   status: 'open' | 'resolved' | 'false_positive';
   regression?: boolean;
+  classification?: FindingClassification;
 }
 
 export interface ReviewState {
@@ -110,6 +109,25 @@ export interface ReviewState {
   reviewedAt: string;
   run: number;
   findings: ReviewStateFinding[];
+}
+
+export interface PushAnalysisState {
+  version: 1;
+  repository: string;
+  branch: string;
+  commitSha: string;
+  analysisVersion: string;
+  state: ReviewState;
+}
+
+export interface CheckAnnotation {
+  path: string;
+  start_line: number;
+  end_line: number;
+  annotation_level: 'notice' | 'warning' | 'failure';
+  message: string;
+  title?: string;
+  raw_details?: string;
 }
 
 export interface ExistingCheck {
@@ -124,7 +142,6 @@ export interface IssueClassificationLabel {
   confidence: number;
   reason: string;
 }
-
 export interface IssueClassificationResult {
   labels: IssueClassificationLabel[];
   component: string;
@@ -175,6 +192,23 @@ export interface PullRequestFile {
   patch?: string;
   blob_url?: string;
   raw_url?: string;
+}
+
+export interface CompareResult {
+  status: 'ahead' | 'behind' | 'diverged' | 'identical';
+  ahead_by: number;
+  behind_by: number;
+  total_commits: number;
+  commits: RelatedCommit[];
+  files: PullRequestFile[];
+}
+
+export interface CommitDetails {
+  sha: string;
+  parents: string[];
+  message: string;
+  files: PullRequestFile[];
+  truncated: boolean;
 }
 
 export interface IssueInfo {
