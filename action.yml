@@ -1,5 +1,5 @@
 name: 'PRØTOCOL'
-description: 'Every change has a standard. Every review enforces it. GitHub-native pull request, issue and repository intelligence.'
+description: 'Every change has a standard. Every review enforces it. GitHub-native pull request review, push analysis, issue classification and repository intelligence.'
 author: 'XiØN'
 branding:
   icon: 'shield'
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   github_token:
-    description: 'GitHub token used for read API calls and review/check/issue writes. Use secrets.GITHUB_TOKEN with least-privilege permissions.'
+    description: 'GitHub token used for read API calls and check/issue writes. Use secrets.GITHUB_TOKEN with least-privilege permissions.'
     required: true
   ai_api_key:
     description: 'Optional free-tier API key for the first AI provider. Prefer provider-specific secrets and never commit keys.'
@@ -22,7 +22,7 @@ inputs:
     required: false
     default: ''
   mode:
-    description: 'auto, review, issues, or intelligence. Issue classification is rejected outside issues.opened events.'
+    description: 'auto, review, issues, intelligence, or push. Issue classification is rejected outside issues.opened events. Push analysis requires a push event.'
     required: false
     default: 'auto'
   pr_number:
@@ -34,19 +34,19 @@ inputs:
     required: false
     default: '.github/protocol.yml'
   force:
-    description: 'Review the same commit again even when PRØTOCOL history already contains a review for it.'
+    description: 'Force reanalysis for review or push analysis even when PRØTOCOL history already contains a current-version result for the commit.'
     required: false
     default: 'false'
 
 outputs:
   findings_count:
-    description: 'Open findings reported by the review, or 0 for other modes.'
+    description: 'Open findings reported by the review or push analysis, or 0 for other modes.'
   open_count:
     description: 'Open findings after history reconciliation.'
   review_event:
-    description: 'Review event used: COMMENT, APPROVE, REQUEST_CHANGES, or skipped.'
+    description: 'Review event used (COMMENT, APPROVE, REQUEST_CHANGES), push, or skipped.'
   check_conclusion:
-    description: 'PRØTOCOL check conclusion: success, failure, or skipped.'
+    description: 'PRØTOCOL check conclusion: success, failure, neutral, or skipped.'
   ai_status:
     description: 'Plain-language free AI availability status.'
   labels_applied:
@@ -55,6 +55,16 @@ outputs:
     description: 'Path to the generated repository intelligence report.'
   review_url:
     description: 'HTML URL of the created review when available.'
+  push_branch:
+    description: 'Branch analyzed in push mode.'
+  push_commit_sha:
+    description: 'Resulting commit SHA analyzed in push mode.'
+  analysis_complete:
+    description: 'true when push analysis covered the complete range, files, and configured stages; otherwise false.'
+  check_run_id:
+    description: 'GitHub check run ID for push analysis when created or updated.'
+  check_run_url:
+    description: 'HTML URL of the push analysis check run when available.'
 
 runs:
   using: 'node24'
