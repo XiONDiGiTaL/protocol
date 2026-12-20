@@ -16,7 +16,7 @@ export class ConfigError extends Error {
   }
 }
 
-export type AIOperationName = 'review' | 'issues' | 'intelligence';
+export type AIOperationName = 'review' | 'issues' | 'intelligence' | 'push';
 
 export interface AIOperationConfig {
   enabled: boolean;
@@ -41,7 +41,6 @@ export interface AIConfig {
   enabled: boolean;
   provider: string;
   model: string;
-  /** Legacy flag kept for schema compatibility. Paid models are always blocked. */
   allow_paid_models: boolean;
   free_only: boolean;
   priority: string[];
@@ -66,8 +65,23 @@ export interface LabelConfig {
   description?: string;
   broad?: boolean;
 }
-
 export type ReviewDecisionMode = 'comment_only' | 'approve_when_clean' | 'request_changes';
+export type PushReanalysisMode = 'version_change' | 'never' | 'always';
+
+export interface PushAnalysisConfig {
+  enabled: boolean;
+  repositories: string[];
+  branches: string[];
+  minimum_severity: Severity;
+  fail_check_on: Severity | 'none';
+  ai: { enabled: boolean };
+  max_changed_files: number;
+  max_retrieved_content: number;
+  max_commit_range: number;
+  duplicate_suppression: boolean;
+  check_annotation_limit: number;
+  reanalysis: PushReanalysisMode;
+}
 
 export interface ReactionConfig {
   enabled: boolean;
@@ -119,6 +133,7 @@ export interface ProtocolConfig {
     };
     ai: AIConfig;
   };
+  push_analysis: PushAnalysisConfig;
   issues: {
     enabled: boolean;
     triggers: ['opened'];
@@ -218,9 +233,24 @@ export function defaultConfig(): ProtocolConfig {
         operations: {
           review: { enabled: true },
           issues: { enabled: true },
-          intelligence: { enabled: true }
+          intelligence: { enabled: true },
+          push: { enabled: true }
         }
       }
+    },
+    push_analysis: {
+      enabled: true,
+      repositories: ['XiONDiGiTaL/EmblemWeave'],
+      branches: ['main'],
+      minimum_severity: 'low',
+      fail_check_on: 'high',
+      ai: { enabled: true },
+      max_changed_files: 300,
+      max_retrieved_content: 2_000_000,
+      max_commit_range: 250,
+      duplicate_suppression: true,
+      check_annotation_limit: 50,
+      reanalysis: 'version_change'
     },
     issues: {
       enabled: true,
@@ -300,7 +330,6 @@ function section(value: unknown, path: string): Record<string, unknown> {
   if (!isRecord(value)) fail(path, 'must be a mapping');
   return value;
 }
-
 function rejectUnknown(value: Record<string, unknown>, allowed: string[], path: string): void {
   for (const key of Object.keys(value)) {
     if (!allowed.includes(key)) fail(`${path}.${key}`, `unknown configuration key (allowed: ${allowed.join(', ')})`);
@@ -413,6 +442,7 @@ export function validateConfig(raw: unknown): ProtocolConfig {
       'version',
       'general',
       'pull_requests',
+      'push_analysis',
       'issues',
       'reactions',
       'repository_intelligence',
@@ -648,7 +678,6 @@ export function validateConfig(raw: unknown): ProtocolConfig {
   } else {
     config.pull_requests.ai.priority = [config.pull_requests.ai.provider, ...config.pull_requests.ai.fallback];
   }
-
   const providerSettings = section(ai.providers, 'pull_requests.ai.providers');
   rejectUnknown(providerSettings, [...PROVIDERS], 'pull_requests.ai.providers');
   config.pull_requests.ai.providers = {};
@@ -784,8 +813,8 @@ export function validateConfig(raw: unknown): ProtocolConfig {
   );
 
   const operations = section(ai.operations, 'pull_requests.ai.operations');
-  rejectUnknown(operations, ['review', 'issues', 'intelligence'], 'pull_requests.ai.operations');
-  for (const operationName of ['review', 'issues', 'intelligence'] as const) {
+  rejectUnknown(operations, ['review', 'issues', 'intelligence', 'push'], 'pull_requests.ai.operations');
+  for (const operationName of ['review', 'issues', 'intelligence', 'push'] as const) {
     const path = `pull_requests.ai.operations.${operationName}`;
     const rawOperation = operations[operationName];
     if (rawOperation === undefined) continue;
@@ -866,6 +895,101 @@ export function validateConfig(raw: unknown): ProtocolConfig {
   ) {
     fail('pull_requests.ai.base_url', 'is required when provider is custom');
   }
+
+  const push = section(root.push_analysis, 'push_analysis');
+  rejectUnknown(
+    push,
+    [
+      'enabled',
+      'repositories',
+      'branches',
+      'minimum_severity',
+      'fail_check_on',
+      'ai',
+      'max_changed_files',
+      'max_retrieved_content',
+      'max_commit_range',
+      'duplicate_suppression',
+      'check_annotation_limit',
+      'reanalysis'
+    ],
+    'push_analysis'
+  );
+  config.push_analysis.enabled = booleanAt(push.enabled, 'push_analysis.enabled', true);
+  const repositories = configStringArray(
+    push.repositories,
+    'push_analysis.repositories',
+    ['XiONDiGiTaL/EmblemWeave'],
+    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+  );
+  if (repositories.length === 0) fail('push_analysis.repositories', 'must list at least one repository');
+  config.push_analysis.repositories = repositories;
+  const branches = configStringArray(
+    push.branches,
+    'push_analysis.branches',
+    ['main'],
+    /^[A-Za-z0-9._/-]+$/
+  );
+  if (branches.length === 0) fail('push_analysis.branches', 'must list at least one branch');
+  config.push_analysis.branches = branches;
+  config.push_analysis.minimum_severity = enumAt(
+    push.minimum_severity,
+    'push_analysis.minimum_severity',
+    'low',
+    SEVERITIES
+  );
+  config.push_analysis.fail_check_on = enumAt(
+    push.fail_check_on,
+    'push_analysis.fail_check_on',
+    'high',
+    ['none', ...SEVERITIES] as const
+  );
+  const pushAi = section(push.ai, 'push_analysis.ai');
+  rejectUnknown(pushAi, ['enabled'], 'push_analysis.ai');
+  config.push_analysis.ai.enabled = booleanAt(pushAi.enabled, 'push_analysis.ai.enabled', true);
+  config.push_analysis.max_changed_files = numberAt(
+    push.max_changed_files,
+    'push_analysis.max_changed_files',
+    300,
+    0,
+    2_000,
+    true
+  );
+  config.push_analysis.max_retrieved_content = numberAt(
+    push.max_retrieved_content,
+    'push_analysis.max_retrieved_content',
+    2_000_000,
+    1_000,
+    5_000_000,
+    true
+  );
+  config.push_analysis.max_commit_range = numberAt(
+    push.max_commit_range,
+    'push_analysis.max_commit_range',
+    250,
+    1,
+    1_000,
+    true
+  );
+  config.push_analysis.duplicate_suppression = booleanAt(
+    push.duplicate_suppression,
+    'push_analysis.duplicate_suppression',
+    true
+  );
+  config.push_analysis.check_annotation_limit = numberAt(
+    push.check_annotation_limit,
+    'push_analysis.check_annotation_limit',
+    50,
+    0,
+    50,
+    true
+  );
+  config.push_analysis.reanalysis = enumAt<PushReanalysisMode>(
+    push.reanalysis,
+    'push_analysis.reanalysis',
+    'version_change',
+    ['version_change', 'never', 'always']
+  );
 
   const issues = section(root.issues, 'issues');
   rejectUnknown(issues, ['enabled', 'triggers', 'existing_issues', 'classification', 'labels'], 'issues');
