@@ -2,7 +2,8 @@
 
 ## Summary
 
-PRØTOCOL now has a dedicated native `push` analysis mode. A new GitHub Actions workflow can run on pushes to `XiONDiGiTaL/EmblemWeave` `main`, analyze the full pushed commit range, and publish one `PRØTOCOL / Push Analysis` commit check run. The feature is implemented on `XiONDiGiTaL/protocol` branch `feature/push-analysis`; `XiONDiGiTaL/EmblemWeave` was intentionally not modified until Protocol passes full validation.
+PRØTOCOL now has a dedicated native `push` analysis mode. A new GitHub Actions workflow can run on pushes to `XiONDiGiTaL/EmblemWeave` `main`, analyze the full pushed commit range, and publish one `PRØTOCOL / Push Analysis` commit check run.
+The feature is implemented on `XiONDiGiTaL/protocol` branch `feature/push-analysis`. After Protocol passed full validation, `XiONDiGiTaL/EmblemWeave` was updated on new branch `feature/protocol-push-analysis`; neither repository's `main` branch was modified.
 
 ## Implementation
 
@@ -22,7 +23,8 @@ PRØTOCOL now has a dedicated native `push` analysis mode. A new GitHub Actions 
 - Check name: `PRØTOCOL / Push Analysis`.
 - Conclusions: `success`, `failure` (open confirmed finding meets `fail_check_on`), or `neutral` (incomplete analysis or advisory-only findings).
 - Summary includes range, commit count, files analyzed / total, severity counts, confirmed vs advisory counts, AI availability, completeness, conclusion, analysis version, and history run.
-- Check text includes file:line findings, recommendations, commits, changed files, tool/AI statuses, incomplete reasons, notes, and recommended actions. Annotations are valid changed-line annotations bounded by `check_annotation_limit`; no commit comments are created.
+- Check text includes file:line findings, recommendations, commits, changed files, tool/AI statuses, incomplete reasons, notes, and recommended actions.
+Annotations are valid changed-line annotations bounded by `check_annotation_limit`; no commit comments are created.
 
 ## History, duplicates, and concurrency
 
@@ -41,13 +43,16 @@ PRØTOCOL now has a dedicated native `push` analysis mode. A new GitHub Actions 
 
 ## Validation
 
-- Typecheck, build, and the full automated suite passed in GitHub Actions on the feature branch commit `88f85bb866a30cb0bd27dddbc7955f14670dd64c` (run `50642010386`, job `156264074679`): `tests 95`, `pass 95`, `fail 0`.
-- A final full `npm run check` validation run is recorded on the final documentation/bundle commit before any EmblemWeave update.
-- Pending after validation: update `XiONDiGiTaL/EmblemWeave` on a new branch with the push workflow job (separate concurrency group, `contents: read` + `checks: write`, pinned Protocol SHA), `push_analysis` config, docs, and integration test updates. Do not merge or push EmblemWeave `main` without authorization.
+- Typecheck, bundle build, and the full automated suite passed in GitHub Actions on the validated feature branch commit `050fe5ccf6497a195560b876d85d6e31921522c8` (run `50642787920`, job `156266520367`): `tests 95`, `pass 95`, `fail 0`.
+- The documentation/bundle assembly commit `cc3bd666ba345136513dbd6e830ecbfee9a4b08c` also ran the full `npm run check` in workspace task run `50642624950`, job `156266002262`: `tests 95`, `pass 95`, `fail 0`.
+- After Protocol validation, `XiONDiGiTaL/EmblemWeave` was updated on branch `feature/protocol-push-analysis` (not merged into `main`). Integration commit `1e91ceb821cdccbb92fe0d4ba54f445e676d5579` pins Protocol commit `050fe5ccf6497a195560b876d85d6e31921522c8` in all four jobs, adds the `push` job with `protocol-push-${{ github.ref }}` concurrency and `contents: read` / `checks: write`, adds `push_analysis` configuration and `operations.push`, and updates `docs/PROTOCOL.md` and `tools/test_protocol_integration.py`.
+- EmblemWeave run `50643641948`, job `156269219840` passed all 11 `tools.test_protocol_integration` tests and `actionlint` v1.7.12 on `.github/workflows/protocol.yml`. The temporary workspace files were then removed in commit `c49dada1160ca4bec0b6070c68e0e53ba94656ce`.
+- `XiONDiGiTaL/EmblemWeave` `main` remains at `9aad9e410f273df3a6e8576ed2a602ad23eb55ee`; `XiONDiGiTaL/protocol` `main` was not modified.
 
 ## Limitations and follow-ups
 
-- EmblemWeave live push analysis is intentionally deferred until Protocol validation completes.
+- Protocol `feature/push-analysis` and EmblemWeave `feature/protocol-push-analysis` are branches awaiting review and merge authorization. The EmblemWeave pin points to the validated Protocol feature commit; update it to the Protocol `main` merge commit after merge and re-run the checks.
+- A live push of EmblemWeave `main` was not performed, so the live GitHub check run is not yet observed; the push pipeline is covered by the mocked end-to-end suite and the workflow by actionlint.
 - Semgrep runs only when the `semgrep` binary is available in the job; absent Semgrep makes push analysis incomplete/neutral.
 - Free AI provider availability and quotas remain provider-controlled; AI findings are advisory only.
 - Very large pushes beyond configured limits or GitHub compare truncation are reported incomplete rather than silently truncated.
