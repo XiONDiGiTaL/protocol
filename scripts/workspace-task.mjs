@@ -11,8 +11,8 @@ function replaceInFile(file, from, to) {
 // Fix 1: changed-file limit must mark push analysis incomplete.
 replaceInFile(
   'src/push.ts',
-  '  let contentLimitExceeded = false;',
-  '  let filesLimitExceeded = false;\n  let contentLimitExceeded = false;'
+  '  let filesToAnalyze = allFiles;',
+  '  let filesLimitExceeded = false;\n  let filesToAnalyze = allFiles;'
 );
 replaceInFile(
   'src/push.ts',
