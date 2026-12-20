@@ -6,6 +6,15 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Added
 
+- **Native push analysis mode** (`src/push.ts`, `src/push-report.ts`, `src/ai/push.ts`, `src/action.ts`, `src/config.ts`, `src/github.ts`)
+  - Adds a dedicated `push` mode scoped by default to `XiONDiGiTaL/EmblemWeave` branch `main`; other repositories must configure `push_analysis.repositories`.
+  - Analyzes complete push ranges through the GitHub API with compare pagination, 300-file per-commit supplementation, initial-push tree analysis, force-push parent fallback, empty-range handling, deletions, renames, binary files, and explicit incomplete reporting for commit/file/content/AI/tool limits. Never checks out or executes analyzed code.
+  - Reuses secret scanning, unsafe-pattern scanning, Semgrep, OSV dependency scanning, finding fingerprints, reconciliation, and the free-only AI provider manager with advisory-only AI findings.
+  - Publishes one `PRØTOCOL / Push Analysis` commit check (`success`, `failure`, or `neutral`) with range, commit/file counts, severity and confirmed/advisory counts, AI availability, completeness, file:line recommendations, valid bounded annotations, and no commit comments.
+  - Stores compressed history in the check-run output keyed by repository, branch, commit SHA, and analysis version; tracks new, recurring, resolved, and regression findings, suppresses duplicates, supports forced/version/always reanalysis by updating the existing check run, and relies on a dedicated push concurrency group.
+  - Adds validated `push_analysis` configuration, `push` AI operation settings, action outputs, `templates/protocol-push.yml`, `docs/PUSH_ANALYSIS.md`, mocked GitHub/AI/OSV push flow tests, and rebuilds `dist/action.cjs`.
+  - Validated in GitHub Actions on the feature branch: typecheck, build, and 95/95 tests pass.
+
 - **Free AI inference engine** (`src/ai/provider.ts`, `src/ai/intelligence.ts`, `src/config.ts`)
   - Central `AIProviderManager` routes PR review, inline finding explanations, issue classification, and repository intelligence insights through one provider interface.
   - OpenRouter is the primary provider with `openrouter/free`, free-model discovery, and explicit free model checks; Groq is the secondary provider with explicit known free-tier candidates; custom OpenAI-compatible endpoints require an explicit model and confirmation that remote endpoints are free.

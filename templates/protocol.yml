@@ -15,6 +15,8 @@ name: PRØTOCOL
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
+  push:
+    branches: [main]
   issues:
     types: [opened]
   schedule:
@@ -115,3 +117,22 @@ jobs:
           name: protocol-intelligence-report
           path: .protocol-state/protocol-report.md
           if-no-files-found: warn
+
+  push:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - name: PRØTOCOL push analysis
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ github.token }}
+          ai_api_key: ${{ secrets.AI_API_KEY }}
+          mode: push
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          PROTOCOL_AI_API_KEY: ${{ secrets.PROTOCOL_AI_API_KEY }}
