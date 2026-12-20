@@ -23,7 +23,19 @@ jobs:
           cache: npm
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --silent
 
       - name: Typecheck, build, and test
-        run: npm run check
+        run: |
+          set +e
+          npm run check > /tmp/check.log 2>&1
+          status=$?
+          if [ "$status" -ne 0 ]; then
+            echo '--- failing test context ---'
+            grep -n -B 2 -A 35 '^not ok' /tmp/check.log | head -n 160
+            echo '--- failure details ---'
+            grep -n -E 'AssertionError|expected:|actual:|operator:|failureType|code:|stack:|error:|TS[0-9]+' /tmp/check.log | head -n 80
+          else
+            tail -n 12 /tmp/check.log
+          fi
+          exit $status
