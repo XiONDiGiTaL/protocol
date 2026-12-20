@@ -218,10 +218,11 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   const outputsPath = options.outputPath ?? env.GITHUB_OUTPUT;
   const summaryPath = options.summaryPath ?? env.GITHUB_STEP_SUMMARY;
   const inputs = readInputs(env);
+  const rawRequestedMode: ActionMode = inputs.mode;
+  const requestedMode = inputs.mode;
   const eventName = options.eventName ?? env.GITHUB_EVENT_NAME ?? '';
   const payload = readEventPayload(options, env);
   const action = eventAction(payload);
-  const requestedMode = inputs.mode;
 
   if (!inputs.token) throw new Error('github_token is required. Pass secrets.GITHUB_TOKEN or a token with the documented permissions.');
   if (inputs.prNumber !== undefined && (!Number.isInteger(inputs.prNumber) || inputs.prNumber <= 0)) {
@@ -247,21 +248,6 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   const isPullEvent = eventName === 'pull_request' || eventName === 'pull_request_target';
   const supportedPullActions = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
 
-  const planPushFromEvent = (): void => {
-    if (eventName !== 'push') {
-      planned = 'skip';
-      skipReason = 'Push analysis requires a push event; manual push analysis is not supported.';
-      return;
-    }
-    pushInfo = readPushEvent(payload);
-    if (!pushInfo.valid) {
-      planned = 'skip';
-      skipReason = pushInfo.reason ?? 'Push event was not eligible.';
-      return;
-    }
-    planned = 'push';
-  };
-
   if (requestedMode === 'review') {
     planned = 'review';
     prNumber = pullNumberFrom(payload, inputs.prNumber);
@@ -286,10 +272,19 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
         skipReason = 'Issue event payload did not contain an issue number.';
       }
     }
-  } else if (requestedMode === 'push') {
-    planPushFromEvent();
-  } else if (eventName === 'push') {
-    planPushFromEvent();
+  } else if (requestedMode === 'push' || eventName === 'push') {
+    if (eventName !== 'push') {
+      planned = 'skip';
+      skipReason = 'Push analysis requires a push event; manual push analysis is not supported.';
+    } else {
+      pushInfo = readPushEvent(payload);
+      if (!pushInfo.valid) {
+        planned = 'skip';
+        skipReason = pushInfo.reason ?? 'Push event was not eligible.';
+      } else {
+        planned = 'push';
+      }
+    }
   } else if (isPullEvent) {
     if (supportedPullActions.has(action)) {
       planned = 'review';
@@ -320,22 +315,21 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     planned = 'intelligence';
   } else if (eventName === 'workflow_dispatch') {
     const payloadInputs = payload.inputs && typeof payload.inputs === 'object' ? (payload.inputs as Record<string, unknown>) : {};
-    const dispatchMode = normalizeMode(
-      requestedMode !== 'auto'
-        ? requestedMode
+    const dispatchInput =
+      rawRequestedMode !== 'auto'
+        ? rawRequestedMode
         : typeof payloadInputs.mode === 'string'
           ? payloadInputs.mode
-          : 'auto'
-    );
+          : 'auto';
     const dispatchPr = inputs.prNumber ?? (typeof payloadInputs.pr_number === 'string' || typeof payloadInputs.pr_number === 'number' ? Number(payloadInputs.pr_number) : undefined);
-    if (dispatchMode === 'intelligence') {
-      planned = 'intelligence';
-    } else if (dispatchMode === 'issues') {
-      planned = 'skip';
-      skipReason = 'Manual issue classification is disabled. PRØTOCOL classifies only newly opened issues.';
-    } else if (dispatchMode === 'push') {
+    if (dispatchInput.trim().toLowerCase() === 'push') {
       planned = 'skip';
       skipReason = 'Push analysis runs only on push events; manual push analysis is not supported.';
+    } else if (dispatchInput.trim().toLowerCase() === 'issues') {
+      planned = 'skip';
+      skipReason = 'Manual issue classification is disabled. PRØTOCOL classifies only newly opened issues.';
+    } else if (normalizeMode(dispatchInput) === 'intelligence') {
+      planned = 'intelligence';
     } else if (dispatchPr !== undefined && Number.isInteger(dispatchPr) && dispatchPr > 0) {
       planned = 'review';
       prNumber = dispatchPr;
