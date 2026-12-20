@@ -5,6 +5,7 @@ import { GitHubClient } from './github.js';
 import { normalizeRepoPath } from './diff.js';
 import { Logger } from './logger.js';
 import { runReview } from './review.js';
+import { runPush } from './push.js';
 import { runIssueIntelligence } from './issues.js';
 import { runRepositoryIntelligence } from './intelligence.js';
 import { AIProviderManager, describeAIStatus } from './ai/provider.js';
@@ -14,12 +15,12 @@ import {
   parseBoolean,
   parseInteger,
   redactSensitiveText,
+  shortSha,
   writeGitHubOutput
 } from './util.js';
-import { shortSha } from './util.js';
 
-export type ActionMode = 'auto' | 'review' | 'issues' | 'intelligence';
-export type ActionRunMode = 'review' | 'issues' | 'intelligence' | 'skip';
+export type ActionMode = 'auto' | 'review' | 'issues' | 'intelligence' | 'push';
+export type ActionRunMode = 'review' | 'issues' | 'intelligence' | 'push' | 'skip';
 
 export interface RunActionOptions {
   env?: NodeJS.ProcessEnv;
@@ -43,6 +44,7 @@ export interface RunActionResult {
   reason?: string;
   labelsApplied?: string[];
   review?: Awaited<ReturnType<typeof runReview>>;
+  push?: Awaited<ReturnType<typeof runPush>>;
   issues?: Awaited<ReturnType<typeof runIssueIntelligence>>;
   intelligence?: Awaited<ReturnType<typeof runRepositoryIntelligence>>;
 }
@@ -77,8 +79,8 @@ function readInputs(env: NodeJS.ProcessEnv): {
   repository: string;
 } {
   const rawMode = (env.INPUT_MODE ?? 'auto').trim().toLowerCase();
-  if (!['auto', 'review', 'issues', 'intelligence'].includes(rawMode)) {
-    throw new Error('mode must be one of: auto, review, issues, intelligence.');
+  if (!['auto', 'review', 'issues', 'intelligence', 'push'].includes(rawMode)) {
+    throw new Error('mode must be one of: auto, review, issues, intelligence, push.');
   }
   const mode = rawMode as ActionMode;
   return {
@@ -154,7 +156,7 @@ async function loadConfig(input: {
 
 function normalizeMode(input: string): ActionMode {
   const normalized = input.trim().toLowerCase();
-  return (['auto', 'review', 'issues', 'intelligence'].includes(normalized) ? normalized : 'auto') as ActionMode;
+  return (['auto', 'review', 'issues', 'intelligence', 'push'].includes(normalized) ? normalized : 'auto') as ActionMode;
 }
 
 function appendSummary(path: string | undefined, markdown: string): void {
@@ -178,6 +180,37 @@ function pullNumberFrom(payload: Record<string, unknown>, fallback?: number): nu
 
 function eventAction(payload: Record<string, unknown>): string {
   return typeof payload.action === 'string' ? payload.action : '';
+}
+
+interface PushEventInfo {
+  branch: string;
+  before: string;
+  after: string;
+  forced: boolean;
+  deleted: boolean;
+  initial: boolean;
+  valid: boolean;
+  reason?: string;
+}
+
+function readPushEvent(payload: Record<string, unknown>): PushEventInfo {
+  const ref = typeof payload.ref === 'string' ? payload.ref : '';
+  const before = typeof payload.before === 'string' ? payload.before : '';
+  const after = typeof payload.after === 'string' ? payload.after : '';
+  const deleted = payload.deleted === true;
+  const forced = payload.forced === true;
+  if (!ref.startsWith('refs/heads/')) {
+    return { branch: '', before, after, forced, deleted, initial: false, valid: false, reason: 'Push is not for a branch ref (refs/heads/*).' };
+  }
+  const branch = ref.slice('refs/heads/'.length);
+  if (deleted || /^0{40}$/.test(after) || !after) {
+    return { branch, before, after, forced, deleted, initial: false, valid: false, reason: 'Branch deletion or missing resulting commit SHA is not analyzed.' };
+  }
+  if (!/^[0-9a-f]{40}$/i.test(after)) {
+    return { branch, before, after, forced, deleted, initial: false, valid: false, reason: 'Push event did not contain a valid resulting commit SHA.' };
+  }
+  const initial = !before || /^0{40}$/.test(before);
+  return { branch, before, after, forced, deleted, initial, valid: true };
 }
 
 export async function runAction(options: RunActionOptions = {}): Promise<RunActionResult> {
@@ -205,15 +238,29 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   const repository = parseRepository(inputs.repository || env.INPUT_REPOSITORY || env.GITHUB_REPOSITORY);
   const apiBaseUrl = env.PROTOCOL_GITHUB_API_URL ?? env.GITHUB_API_URL ?? 'https://api.github.com';
 
-  // Determine the operation before loading configuration, so we know which
-  // commit's configuration is authoritative (base commit for PRs).
-  let planned: 'review' | 'issues' | 'intelligence' | 'skip' = 'skip';
+  let planned: 'review' | 'issues' | 'intelligence' | 'push' | 'skip' = 'skip';
   let skipReason = '';
   let prNumber: number | undefined;
   let issueNumber: number | undefined;
+  let pushInfo: PushEventInfo = { branch: '', before: '', after: '', forced: false, deleted: false, initial: false, valid: false };
 
   const isPullEvent = eventName === 'pull_request' || eventName === 'pull_request_target';
   const supportedPullActions = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+
+  const planPushFromEvent = (): void => {
+    if (eventName !== 'push') {
+      planned = 'skip';
+      skipReason = 'Push analysis requires a push event; manual push analysis is not supported.';
+      return;
+    }
+    pushInfo = readPushEvent(payload);
+    if (!pushInfo.valid) {
+      planned = 'skip';
+      skipReason = pushInfo.reason ?? 'Push event was not eligible.';
+      return;
+    }
+    planned = 'push';
+  };
 
   if (requestedMode === 'review') {
     planned = 'review';
@@ -239,6 +286,10 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
         skipReason = 'Issue event payload did not contain an issue number.';
       }
     }
+  } else if (requestedMode === 'push') {
+    planPushFromEvent();
+  } else if (eventName === 'push') {
+    planPushFromEvent();
   } else if (isPullEvent) {
     if (supportedPullActions.has(action)) {
       planned = 'review';
@@ -282,6 +333,9 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     } else if (dispatchMode === 'issues') {
       planned = 'skip';
       skipReason = 'Manual issue classification is disabled. PRØTOCOL classifies only newly opened issues.';
+    } else if (dispatchMode === 'push') {
+      planned = 'skip';
+      skipReason = 'Push analysis runs only on push events; manual push analysis is not supported.';
     } else if (dispatchPr !== undefined && Number.isInteger(dispatchPr) && dispatchPr > 0) {
       planned = 'review';
       prNumber = dispatchPr;
@@ -310,8 +364,6 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     logger
   });
 
-  // Resolve the configuration ref. Pull requests always use the base commit so
-  // a pull request cannot change the configuration or policy it is reviewed under.
   let configRef = '';
   let pullForConfig: Awaited<ReturnType<GitHubClient['getPullRequest']>> | null = null;
   if (planned === 'review') {
@@ -326,10 +378,11 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
       pullForConfig = await client.getPullRequest(repository.owner, repository.repo, prNumber);
       configRef = pullForConfig.base.sha;
       if (pullForConfig.head.sha) {
-        // Keep the SHA for a helpful log line without using it for config.
         logger.debug(`Manual review target ${shortSha(pullForConfig.head.sha)} on base ${shortSha(configRef)}.`);
       }
     }
+  } else if (planned === 'push') {
+    configRef = pushInfo.after;
   } else {
     const repoInfo = await client.getRepository(repository.owner, repository.repo);
     configRef = await client.getBranchHead(repository.owner, repository.repo, repoInfo.defaultBranch).catch(() => repoInfo.defaultBranch);
@@ -350,7 +403,6 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     throw error;
   }
 
-  // Rebuild the logger with the configured log level and all provider secrets.
   const allSecrets = secretValues(env, config);
   if (!options.logger) {
     logger = new Logger({ level: config.general.log_level, secrets: allSecrets });
@@ -368,6 +420,70 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
     logger
   });
+
+  if (planned === 'push') {
+    const push = await runPush({
+      client,
+      config,
+      owner: repository.owner,
+      repo: repository.repo,
+      branch: pushInfo.branch,
+      before: pushInfo.before,
+      after: pushInfo.after,
+      forced: pushInfo.forced,
+      initial: pushInfo.initial,
+      logger,
+      forceReanalysis: inputs.force,
+      ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
+      env,
+      secrets: allSecrets,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+      ...(options.semgrepRunner ? { semgrepRunner: options.semgrepRunner } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      aiManager
+    });
+    appendSummary(
+      summaryPath,
+      push.skipped
+        ? [
+            '## PRØTOCOL Push Analysis',
+            '',
+            `- Status: skipped — ${push.reason ?? 'no reason given'}`,
+            `- Commit: \`${shortSha(pushInfo.after)}\` on \`${pushInfo.branch}\``
+          ].join('\n')
+        : [
+            '## PRØTOCOL Push Analysis',
+            '',
+            `- Range: \`${shortSha(pushInfo.before || '0000000000000000000000000000000000000000')}..${shortSha(pushInfo.after)}\` on \`${pushInfo.branch}\``,
+            `- Commits: ${push.commitsCount} · Files analyzed: ${push.analyzedFilesCount}/${push.filesCount}`,
+            `- Open findings: ${push.openCount} (confirmed: ${push.confirmedCount}, advisory: ${push.advisoryCount}) · Resolved: ${push.resolvedFindings}`,
+            `- Completeness: ${push.complete ? 'complete' : 'incomplete'} · Check: \`${push.checkConclusion ?? 'neutral'}\``,
+            `- AI: ${describeAIStatus(push.aiStatus ?? { enabled: false, used: false, providers: [] })}`,
+            ...(push.checkRunUrl ? [`- Check run: ${push.checkRunUrl}`] : [])
+          ].join('\n')
+    );
+    const aiText = push.aiStatus ? describeAIStatus(push.aiStatus) : 'not_run';
+    writeGitHubOutput(outputsPath, 'findings_count', String(push.openCount));
+    writeGitHubOutput(outputsPath, 'open_count', String(push.openCount));
+    writeGitHubOutput(outputsPath, 'review_event', push.skipped ? 'skipped' : 'push');
+    writeGitHubOutput(outputsPath, 'check_conclusion', push.checkConclusion ?? (push.skipped ? 'skipped' : 'neutral'));
+    writeGitHubOutput(outputsPath, 'ai_status', aiText);
+    writeGitHubOutput(outputsPath, 'labels_applied', '');
+    writeGitHubOutput(outputsPath, 'report_path', '');
+    writeGitHubOutput(outputsPath, 'push_branch', pushInfo.branch);
+    writeGitHubOutput(outputsPath, 'push_commit_sha', pushInfo.after);
+    writeGitHubOutput(outputsPath, 'analysis_complete', String(push.complete));
+    if (push.checkRunId !== undefined) writeGitHubOutput(outputsPath, 'check_run_id', String(push.checkRunId));
+    if (push.checkRunUrl) writeGitHubOutput(outputsPath, 'check_run_url', push.checkRunUrl);
+    return {
+      ok: true,
+      mode: push.skipped ? 'skip' : 'push',
+      skipped: push.skipped,
+      ...(push.reason ? { reason: push.reason } : {}),
+      push
+    };
+  }
 
   if (planned === 'review') {
     if (prNumber === undefined) throw new Error('Internal error: missing pull request number.');
