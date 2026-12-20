@@ -1,4 +1,7 @@
 import type {
+  CheckAnnotation,
+  CommitDetails,
+  CompareResult,
   CreatedReview,
   ExistingCheck,
   GitHubLabel,
@@ -40,7 +43,6 @@ export interface GitHubClientOptions {
   retryBaseDelayMs?: number;
   requestTimeoutMs?: number;
 }
-
 interface RequestOptions {
   body?: unknown;
   query?: Record<string, string | number | boolean | undefined | null>;
@@ -52,6 +54,23 @@ interface GitHubResponse<T> {
   status: number;
   headers: Headers;
   data: T;
+}
+
+function toPullRequestFile(raw: Record<string, unknown>): PullRequestFile {
+  const statusRaw = String(raw.status ?? 'modified');
+  const allowed = ['added', 'modified', 'removed', 'renamed', 'copied', 'changed', 'unchanged'];
+  const status = (allowed.includes(statusRaw) ? statusRaw : 'modified') as PullRequestFile['status'];
+  return {
+    filename: String(raw.filename ?? raw.previous_filename ?? ''),
+    ...(typeof raw.previous_filename === 'string' ? { previous_filename: raw.previous_filename } : {}),
+    status,
+    additions: Number(raw.additions ?? 0),
+    deletions: Number(raw.deletions ?? 0),
+    changes: Number(raw.changes ?? 0),
+    ...(typeof raw.patch === 'string' ? { patch: raw.patch } : {}),
+    ...(typeof raw.blob_url === 'string' ? { blob_url: raw.blob_url } : {}),
+    ...(typeof raw.raw_url === 'string' ? { raw_url: raw.raw_url } : {})
+  };
 }
 
 export class GitHubClient {
@@ -123,7 +142,6 @@ export class GitHubClient {
     const canRetry = options.retry ?? method === 'GET';
     const maxAttempts = canRetry ? this.maxRetries + 1 : 1;
     let lastError: unknown;
-
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       this.requestCounter += 1;
       const controller = new AbortController();
@@ -277,6 +295,97 @@ export class GitHubClient {
       });
     }
     return { entries, truncated: Boolean(raw.truncated) };
+  }
+
+  async compareCommits(
+    owner: string,
+    repo: string,
+    base: string,
+    head: string,
+    page = 1,
+    perPage = 100
+  ): Promise<CompareResult> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/repos/${owner}/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+      { query: { per_page: perPage, page } }
+    );
+    const commitsRaw = Array.isArray(raw.commits) ? raw.commits : [];
+    const commits: RelatedCommit[] = commitsRaw.map((item) => {
+      const commit = (item ?? {}) as Record<string, unknown>;
+      const data = (commit.commit ?? {}) as Record<string, unknown>;
+      return { sha: String(commit.sha ?? ''), message: String(data.message ?? '') };
+    });
+    const filesRaw = Array.isArray(raw.files) ? raw.files : [];
+    const files = filesRaw
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map(toPullRequestFile);
+    const statusRaw = String(raw.status ?? 'ahead');
+    const status = (['ahead', 'behind', 'diverged', 'identical'].includes(statusRaw)
+      ? statusRaw
+      : 'ahead') as CompareResult['status'];
+    return {
+      status,
+      ahead_by: Number(raw.ahead_by ?? 0),
+      behind_by: Number(raw.behind_by ?? 0),
+      total_commits: Number(raw.total_commits ?? commits.length),
+      commits,
+      files
+    };
+  }
+
+  async getCommitSummary(
+    owner: string,
+    repo: string,
+    ref: string
+  ): Promise<{ sha: string; parents: string[]; message: string }> {
+    const raw = await this.request<Record<string, unknown>>(
+      'GET',
+      `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`,
+      { query: { per_page: 1, page: 1 } }
+    );
+    const data = (raw.commit ?? {}) as Record<string, unknown>;
+    const parents = Array.isArray(raw.parents)
+      ? raw.parents
+          .map((parent) => String(((parent ?? {}) as Record<string, unknown>).sha ?? ''))
+          .filter((sha) => sha.length > 0)
+      : [];
+    return { sha: String(raw.sha ?? ref), parents, message: String(data.message ?? '') };
+  }
+
+  async getCommitDetails(owner: string, repo: string, ref: string): Promise<CommitDetails> {
+    const fileMap = new Map<string, PullRequestFile>();
+    let sha = ref;
+    let parents: string[] = [];
+    let message = '';
+    let truncated = false;
+    const maxPages = 30;
+    for (let page = 1; page <= maxPages; page += 1) {
+      const raw = await this.request<Record<string, unknown>>(
+        'GET',
+        `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}`,
+        { query: { per_page: 100, page } }
+      );
+      if (page === 1) {
+        const data = (raw.commit ?? {}) as Record<string, unknown>;
+        sha = String(raw.sha ?? ref);
+        message = String(data.message ?? '');
+        parents = Array.isArray(raw.parents)
+          ? raw.parents
+              .map((parent) => String(((parent ?? {}) as Record<string, unknown>).sha ?? ''))
+              .filter((item) => item.length > 0)
+          : [];
+      }
+      const batchRaw = Array.isArray(raw.files) ? raw.files : [];
+      const batch = batchRaw
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map(toPullRequestFile)
+        .filter((file) => file.filename.length > 0);
+      for (const file of batch) fileMap.set(file.filename, file);
+      if (batch.length < 100) break;
+      if (page === maxPages) truncated = true;
+    }
+    return { sha, parents, message, files: [...fileMap.values()], truncated };
   }
 
   async getPullRequest(owner: string, repo: string, number: number): Promise<PullRequestInfo> {
@@ -510,6 +619,38 @@ export class GitHubClient {
     return { total_count: Number(raw.total_count ?? runs.length), check_runs: runs as Array<Record<string, unknown>> };
   }
 
+  async listCheckRuns(
+    owner: string,
+    repo: string,
+    ref: string,
+    options: { checkName?: string; filter?: 'all' | 'latest'; maxPages?: number } = {}
+  ): Promise<Array<Record<string, unknown>>> {
+    const results: Array<Record<string, unknown>> = [];
+    const maxPages = options.maxPages ?? 10;
+    for (let page = 1; page <= maxPages; page += 1) {
+      const raw = await this.request<Record<string, unknown>>(
+        'GET',
+        `/repos/${owner}/${repo}/commits/${encodeURIComponent(ref)}/check-runs`,
+        {
+          query: {
+            check_name: options.checkName,
+            filter: options.filter ?? 'all',
+            per_page: 100,
+            page
+          }
+        }
+      );
+      const batchRaw = Array.isArray(raw.check_runs) ? raw.check_runs : [];
+      const batch = batchRaw.filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(item) && typeof item === 'object' && (!options.checkName || item.name === options.checkName)
+      );
+      results.push(...batch);
+      if (batchRaw.length < 100) break;
+    }
+    return results;
+  }
+
   async createCheckRun(
     owner: string,
     repo: string,
@@ -519,7 +660,8 @@ export class GitHubClient {
       status: 'completed';
       conclusion: 'success' | 'failure' | 'neutral';
       completed_at: string;
-      output: { title: string; summary: string; text?: string };
+      external_id?: string;
+      output: { title: string; summary: string; text?: string; annotations?: CheckAnnotation[] };
     }
   ): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>('POST', `/repos/${owner}/${repo}/check-runs`, {
@@ -527,21 +669,34 @@ export class GitHubClient {
     });
   }
 
-  async searchIssues(
-    query: string,
-    perPage = 10
-  ): Promise<Array<Record<string, unknown>>> {
+  async updateCheckRun(
+    owner: string,
+    repo: string,
+    checkRunId: number,
+    input: {
+      name?: string;
+      status: 'completed';
+      conclusion: 'success' | 'failure' | 'neutral';
+      completed_at: string;
+      external_id?: string;
+      output: { title: string; summary: string; text?: string; annotations?: CheckAnnotation[] };
+    }
+  ): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>(
+      'PATCH',
+      `/repos/${owner}/${repo}/check-runs/${checkRunId}`,
+      { body: input, retry: true }
+    );
+  }
+
+  async searchIssues(query: string, perPage = 10): Promise<Array<Record<string, unknown>>> {
     const raw = await this.request<Record<string, unknown>>('GET', '/search/issues', {
       query: { q: query, per_page: perPage }
     });
     return Array.isArray(raw.items) ? (raw.items as Array<Record<string, unknown>>) : [];
   }
 
-  async createIssue(
-    owner: string,
-    repo: string,
-    input: { title: string; body: string }
-  ): Promise<IssueInfo> {
+  async createIssue(owner: string, repo: string, input: { title: string; body: string }): Promise<IssueInfo> {
     return this.request<IssueInfo>('POST', `/repos/${owner}/${repo}/issues`, { body: input });
   }
 
