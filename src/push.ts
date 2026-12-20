@@ -1,7 +1,7 @@
 import type { ProtocolConfig } from './config.js';
 import type { GitHubClient } from './github.js';
 import type { Logger } from './logger.js';
-import { buildDiffIndex, normalizeRepoPath, type DiffIndex } from './diff.js';
+import { buildDiffIndex, type DiffIndex } from './diff.js';
 import {
   dedupeCurrentFindings,
   finalizeFindings,
@@ -103,11 +103,10 @@ interface PushRange {
 const ZERO_SHA = /^0{40}$/;
 const BINARY_EXTENSION = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|tgz|tar|jar|exe|dll|bin|so|dylib|woff2?|ttf|otf|mp3|mp4|mov|avi|class|wasm)$/i;
 const MANIFEST_BASENAME = /^(?:package-lock\.json|npm-shrinkwrap\.json|requirements(?:[-_.].*)?\.txt|go\.mod|cargo\.lock|gemfile\.lock)$/i;
-const SENSITIVE_TEMP_PATH = /(?:^|\/)(?:\.env(?:\..*)?|\.git\/|id_rsa|id_ed25519)$/i;
 
 function isSensitiveTempPath(filePath: string): boolean {
   const base = (filePath.split('/').pop() ?? '').toLowerCase();
-  return base === '.env' || base.startsWith('.env.') || /\.(?:pem|key|p12|pfx)$/.test(base) || SENSITIVE_TEMP_PATH.test(filePath);
+  return base === '.env' || base.startsWith('.env.') || /\.(?:pem|key|p12|pfx)$/.test(base);
 }
 
 function skippedResult(reason: string, extra: Partial<RunPushResult> = {}): RunPushResult {
@@ -131,10 +130,6 @@ function skippedResult(reason: string, extra: Partial<RunPushResult> = {}): RunP
     analyzedFilesCount: 0,
     ...extra
   };
-}
-
-function firstLine(message: string): string {
-  return (message.split(/\r?\n/)[0] ?? '').slice(0, 200);
 }
 
 async function collectCompare(
@@ -172,7 +167,7 @@ async function collectCompare(
     page += 1;
   }
   const commits = [...bySha.values()];
-  const truncated = commits.length < total;
+  let truncated = commits.length < total;
   const fileMap = new Map<string, PullRequestFile>();
   for (const file of first.files) fileMap.set(file.filename, file);
   if (first.files.length >= 300) {
@@ -182,14 +177,10 @@ async function collectCompare(
         for (const file of details.files) {
           if (!fileMap.has(file.filename)) fileMap.set(file.filename, file);
         }
+        if (details.truncated) truncated = true;
       } catch {
-        // Coverage is reported incomplete below when any per-commit diff cannot be retrieved.
-        return {
-          commits,
-          files: [...fileMap.values()],
-          totalCommits: total,
-          truncated: true
-        };
+        truncated = true;
+        break;
       }
     }
   }
@@ -222,6 +213,7 @@ async function collectInitial(
   const chain: RelatedCommit[] = [{ sha: after, message: details.message }];
   let parent: string | undefined = details.parents[0];
   while (parent) {
+    const currentParent = parent;
     if (chain.length >= maxCommits) {
       return {
         commits: chain,
@@ -236,8 +228,8 @@ async function collectInitial(
       };
     }
     try {
-      const summary = await client.getCommitSummary(owner, repo, parent);
-      chain.push({ sha: parent, message: summary.message });
+      const summary = await client.getCommitSummary(owner, repo, currentParent);
+      chain.push({ sha: currentParent, message: summary.message });
       parent = summary.parents[0];
     } catch (error) {
       return {
@@ -245,7 +237,7 @@ async function collectInitial(
         files: [],
         initial: true,
         aborted: true,
-        incompleteReasons: [`Could not walk initial push history at ${shortSha(parent)}: ${errorMessage(error)}`],
+        incompleteReasons: [`Could not walk initial push history at ${shortSha(currentParent)}: ${errorMessage(error)}`],
         notes,
         rangeIncomplete: true
       };
@@ -274,7 +266,7 @@ async function collectInitial(
     aborted: false,
     incompleteReasons,
     notes,
-    rangeIncomplete: tree.truncated
+    rangeIncomplete: tree.truncated || details.truncated
   };
 }
 
@@ -291,8 +283,7 @@ async function collectRange(
   const notes: string[] = [];
   const incompleteReasons: string[] = [];
   if (initial || ZERO_SHA.test(before)) {
-    const initialRange = await collectInitial(client, owner, repo, after, maxCommits);
-    return { ...initialRange };
+    return collectInitial(client, owner, repo, after, maxCommits);
   }
   try {
     const compare = await collectCompare(client, owner, repo, before, after, maxCommits);
@@ -455,7 +446,7 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
   const existingCurrent = existingPushRunForCommit(afterRuns, { expectedExternalId: externalId });
   const existingAny = existingPushRunForCommit(afterRuns, { allowAnyVersion: true });
   const existingToUpdate = existingCurrent ?? existingAny;
-  const forceReanalysis = Boolean(options.forceReanalysis) || forced;
+  const forceReanalysis = Boolean(options.forceReanalysis);
   if (existingCurrent && !forceReanalysis && pushConfig.reanalysis !== 'always') {
     const conclusion = typeof existingCurrent.conclusion === 'string' ? existingCurrent.conclusion : undefined;
     return skippedResult(
@@ -557,7 +548,7 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
       analysisVersion: PUSH_ANALYSIS_VERSION,
       checkConclusion: input.conclusion,
       config,
-      ...(aiSummaryText ? { aiSummary: aiSummaryText } : {})
+      ...(input.aiSummaryText ? { aiSummary: input.aiSummaryText } : {})
     });
     const existingId = existingToUpdate && typeof existingToUpdate.id === 'number' ? existingToUpdate.id : undefined;
     const existingOutput =
@@ -611,7 +602,7 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
     const open = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
     const confirmed = open.filter((item) => item.finding.source === 'deterministic').length;
     const advisory = open.filter((item) => item.finding.source === 'ai').length;
-    const result: RunPushResult = {
+    return {
       skipped: false,
       ...(typeof runResponse.id === 'number' ? { checkRunId: runResponse.id } : {}),
       ...(typeof runResponse.html_url === 'string' ? { checkRunUrl: runResponse.html_url } : {}),
@@ -635,16 +626,13 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
       analyzedFilesCount,
       ...(reanalyzed ? { reanalyzed: true } : {})
     };
-    return result;
   };
 
   if (range.aborted) {
     complete = false;
     toolStatuses = [{ name: 'push-range', status: 'failed', detail: incompleteReasons[0] ?? 'Push range could not be analyzed completely.' }];
     aiStatus = emptyAI(false, 'Analysis did not run for the aborted push range.');
-    state = previousState
-      ? { ...state, findings: previousState.findings }
-      : state;
+    if (previousState) state = { ...state, findings: previousState.findings };
     return createOrUpdateCheck({ conclusion: 'neutral', checkState: state, annotations: [] });
   }
 
@@ -712,9 +700,7 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
       `${skippedContentPaths.length} file(s) were not content-scanned after the configured limit: ${skippedContentPaths.slice(0, 10).join(', ')}${skippedContentPaths.length > 10 ? ', …' : ''}.`
     );
   }
-  if (initial) {
-    notes.push('Initial push content scans treat every retrieved file as newly added.');
-  }
+  if (initial) notes.push('Initial push content scans treat every retrieved file as newly added.');
 
   const deterministicRaw: RawFinding[] = [];
   const completeness: AnalysisCompleteness = {
@@ -959,9 +945,7 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
   const open = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
   const confirmedOpen = open.filter((item) => item.finding.source === 'deterministic');
   const advisoryOpen = open.filter((item) => item.finding.source === 'ai');
-  const failing = confirmedOpen.some((item) =>
-    meetsSeverity(item.finding.severity, pushConfig.fail_check_on)
-  );
+  const failing = confirmedOpen.some((item) => meetsSeverity(item.finding.severity, pushConfig.fail_check_on));
   const advisoryOnly = confirmedOpen.length === 0 && advisoryOpen.length > 0;
   const conclusion: 'success' | 'failure' | 'neutral' = failing
     ? 'failure'
