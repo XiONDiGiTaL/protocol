@@ -347,6 +347,7 @@ async function collectRange(
         files = compare.files;
         commits = compare.commits.length > 0 ? compare.commits : commits;
       }
+      notes.push('Force push detected. History tracking uses the prior commit check run when available.');
       return {
         commits,
         files,
@@ -643,8 +644,10 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
     return createOrUpdateCheck({ conclusion: 'success', checkState: state, annotations: [] });
   }
 
+  let filesLimitExceeded = false;
   let filesToAnalyze = allFiles;
   if (allFiles.length > pushConfig.max_changed_files) {
+    filesLimitExceeded = true;
     incompleteReasons.push(
       `Changed files (${allFiles.length}) exceed push_analysis.max_changed_files (${pushConfig.max_changed_files}); analyzed the first ${pushConfig.max_changed_files} file(s).`
     );
@@ -932,6 +935,7 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
 
   complete =
     !range.rangeIncomplete &&
+    !filesLimitExceeded &&
     !contentLimitExceeded &&
     !retrievalFailed &&
     completeness.secretScan &&

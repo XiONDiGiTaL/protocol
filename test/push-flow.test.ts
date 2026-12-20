@@ -235,7 +235,7 @@ test('annotation limit and secret scanning are enforced for push findings', asyn
     assert.equal(output.annotations?.length, 1);
     assert.equal(output.annotations![0]!.start_line, 1);
     assert.equal(output.annotations![0]!.annotation_level, 'failure');
-    assert.match(output.text, /AKIA/);
+    assert.match(output.text, /AWS access key ID/);
     assert.match(output.text, /confirmed · new/);
   });
 });
@@ -737,7 +737,7 @@ test('OSV dependency scanning is reused for changed pinned manifests in push mod
     assert.ok(result.push?.toolStatuses.some((tool) => tool.name === 'dependency-scan' && tool.status === 'executed'));
     const output = outputsOf(mock.pushRunsFor(B)[0]!);
     assert.match(output.text, /Vulnerable dependency/);
-    assert.match(output.text, /Upgrade/);
+    assert.match(output.text, /upgrade/);
     assert.ok(mock.requests.some((request) => request.method === 'POST' && request.path === '/osv'));
   });
 });
