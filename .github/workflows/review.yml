@@ -28,6 +28,11 @@ on:
         required: false
         type: boolean
         default: false
+      install_semgrep:
+        description: 'Install pinned Semgrep for review analysis. Set repository variable PROTOCOL_INSTALL_SEMGREP to false to skip.'
+        required: false
+        type: boolean
+        default: true
     secrets:
       AI_API_KEY:
         required: false
@@ -64,6 +69,15 @@ jobs:
     env:
       PROTOCOL_APP_CONFIGURED: "${{ secrets.PROTOCOL_APP_ID != '' && secrets.PROTOCOL_APP_PRIVATE_KEY != '' }}"
     steps:
+      - name: Install Semgrep (optional)
+        if: ${{ inputs.install_semgrep }}
+        run: |
+          export PIPX_HOME="$HOME/.local/pipx"
+          export PIPX_BIN_DIR="$HOME/.local/bin"
+          pipx install --force "semgrep==1.190.0"
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+          "$PIPX_BIN_DIR/semgrep" --version
+
       - name: Create PRØTOCOL GitHub App token
         id: protocol-app
         if: ${{ env.PROTOCOL_APP_CONFIGURED == 'true' }}

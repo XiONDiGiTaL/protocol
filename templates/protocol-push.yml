@@ -1,4 +1,8 @@
 # PRØTOCOL — native push analysis caller.
+#
+# This workflow installs pinned Semgrep by default before the action runs.
+# Set repository variable PROTOCOL_INSTALL_SEMGREP to false to skip that install.
+# The install step never checks out or executes analyzed or repository code.
 # Copy to .github/workflows/protocol-push.yml.
 #
 # Do not add actions/checkout of the analyzed commit and do not run repository
@@ -32,6 +36,15 @@ jobs:
     env:
       PROTOCOL_APP_CONFIGURED: "${{ secrets.PROTOCOL_APP_ID != '' && secrets.PROTOCOL_APP_PRIVATE_KEY != '' }}"
     steps:
+      - name: Install Semgrep (optional)
+        if: ${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}
+        run: |
+          export PIPX_HOME="$HOME/.local/pipx"
+          export PIPX_BIN_DIR="$HOME/.local/bin"
+          pipx install --force "semgrep==1.190.0"
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+          "$PIPX_BIN_DIR/semgrep" --version
+
       - name: Create PRØTOCOL GitHub App token
         id: protocol-app
         if: ${{ env.PROTOCOL_APP_CONFIGURED == 'true' }}

@@ -14,11 +14,27 @@ These templates:
 
 - subscribe the review job to `pull_request_target` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested`), plus `push` to `main` (single workflow template), `issues.opened`, `schedule`, and `workflow_dispatch` as appropriate;
 - never check out or execute pull request code;
+- install pinned Semgrep (`1.190.0`) in review and push jobs by default (opt out with repository variable `PROTOCOL_INSTALL_SEMGREP=false`);
 - run `XiONDiGiTaL/protocol@v1` directly or through the reusable workflows in this repository;
 - grant least-privilege job permissions;
 - run the same review pipeline for every pull request whose base repository is the target repository, regardless of its head repository, fork owner, author, contributor association, or draft status.
 
 Eligibility is based only on the pull request's destination (base repository). Hidden branch checks, head-repository guards, author allowlists, and contributor-association filters are intentionally not used. Draft pull requests are inspected and reported, but they are never approved. A new head commit triggers a fresh evaluation; stale in-flight analyses skip publication after revalidating the head SHA.
+
+## Semgrep installation and trade-off
+
+The review and push templates (`templates/protocol.yml`, `templates/protocol-push.yml`, and the reusable `.github/workflows/review.yml` used by `templates/protocol-review.yml` and `templates/protocol-review-target.yml`) include an optional pinned Semgrep install step. The step runs `pipx install --force "semgrep==1.190.0"` in a user-owned pipx directory, adds the binary directory to `GITHUB_PATH`, and checks the installed version. It runs before the PRØTOCOL GitHub App token step and receives no repository secrets, checkout, or PR content.
+
+**Switch:** Set repository variable `PROTOCOL_INSTALL_SEMGREP` to `false` (Settings → Secrets and variables → Actions → Variables) to skip the install in the single-workflow and push templates and in the separate review callers. Unset or any other value keeps the install enabled. Direct callers of the reusable review workflow can also set `install_semgrep: false`; the separate templates map `install_semgrep: ${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}`.
+
+**Trade-off and requirements:**
+- Hosted `ubuntu-latest` runners include `pipx`; self-hosted runners must provide Python, `pipx`, and network access to PyPI, or skip the step and provide their own binary.
+- Each review or push job spends extra time downloading and installing Semgrep. The install fails the job if PyPI is unreachable or installation fails.
+- The Semgrep version is pinned to `1.190.0` for stable results, but pipx resolves transitive Python dependencies at install time and does not verify hashes. Update the pin in the templates deliberately.
+- If Semgrep is enabled in `.github/protocol.yml` (default) and the install is skipped or the binary is missing, PRØTOCOL reports the Semgrep status as `skipped` and marks the review or push analysis `incomplete` (neutral check). To skip Semgrep without an incomplete result, set `pull_requests.review.semgrep.enabled: false`; otherwise provide the binary with your own install and set `PROTOCOL_SEMGREP_BIN`.
+- The install step downloads only the pinned Semgrep package. It does not check out or execute pull request, commit, or repository code, and no secret values are passed to it.
+
+**Troubleshooting:** If a review or push check reports Semgrep `skipped` because it is not installed, confirm `PROTOCOL_INSTALL_SEMGREP` is not `false`, inspect the **Install Semgrep (optional)** step, and verify `pipx` is available on the runner. Self-hosted runners can skip the step and set `PROTOCOL_SEMGREP_BIN`.
 
 ## GitHub App identity (protocol-reviews[bot])
 
@@ -76,7 +92,7 @@ If the App secrets are configured at organization level, confirm that the reposi
 
 3. The action receives the installation token through the `github_token` input: `${{ steps.protocol-app.outputs.token || github.token }}`. If token creation was skipped, the expression falls back to `github.token`.
 4. The token action masks the installation token and revokes it in its post step when the job ends. Installation tokens expire after one hour.
-5. The action uses the token only for GitHub API calls. It never sends the token to AI providers, passes the application token to Semgrep, or exposes the private key to the action process. Workflows still never check out or execute pull request code.
+5. The action uses the token only for GitHub API calls. It never sends the token to AI providers, passes the application token to Semgrep, or exposes the private key to the action process. Workflows still never check out or execute pull request code. The only shell step in the jobs is the optional pinned Semgrep install, which runs before token creation and receives no secret values.
 
 The `permissions:` blocks in workflow jobs remain required: they constrain `github.token` for the fallback path and keep repository actions least-privilege. The App installation token is separately constrained by the `permission-*` inputs above and by the App's own granted permissions.
 
@@ -166,7 +182,7 @@ Manual runs use the default-branch workflow, write token, and configured secrets
 **Security requirements for the review lane:**
 
 - Run the action from the pinned tag `XiONDiGiTaL/protocol@v1` (or a commit SHA) and do not check out pull request code.
-- Do not add `actions/checkout` for the PR head, do not run PR build/test scripts, and do not pass repository secrets to steps other than the action.
+- The only shell step allowed in the review job is the template's optional pinned Semgrep install (`Install Semgrep (optional)`), which runs before token creation and receives no secrets. Do not add other `run` steps, do not add `actions/checkout` for the PR head, do not run PR build/test scripts, and do not pass repository secrets to steps other than the pinned token action and the PRØTOCOL action.
 - PRØTOCOL loads `.github/protocol.yml` from the base commit and sends only bounded, redacted diff/context excerpts to AI providers. The GitHub token is never sent to AI providers.
 - Treat workflow files, PRØTOCOL configuration, dependency manifests, and scripts changed by the PR as untrusted content. PRØTOCOL lists security-sensitive changes in the summary for human review.
 - If you cannot meet these requirements, use manual `workflow_dispatch` reviews for fork pull requests.
@@ -190,7 +206,7 @@ PRØTOCOL reports one of four analysis outcomes:
 - `passed` — all configured required checks ran and no finding met the failure threshold. A green check does not mean PRØTOCOL approved the pull request or that unexecuted repository tests passed.
 - `failed` — at least one confirmed finding met `fail_check_on`; the check conclusion is `failure`.
 - `blocked` — an environmental or permission limitation prevented required head content or analysis; the check conclusion is `neutral` and the summary explains what was blocked.
-- `incomplete` — analysis limits, tool failures, or an unavailable enabled AI provider left analysis incomplete; the check conclusion is `neutral` and the summary explains what was not verified.
+- `incomplete` — analysis limits, tool failures (such as enabled Semgrep when the binary is missing), or an unavailable enabled AI provider left analysis incomplete; the check conclusion is `neutral` and the summary explains what was not verified.
 
 Draft pull requests use the same analysis and reporting but are marked as drafts, never receive `APPROVE`, and can be re-reviewed when their draft state changes. Review state records the draft flag so `converted_to_draft` and `ready_for_review` events can run a fresh evaluation while ordinary duplicate events remain suppressed. A new head SHA always triggers a fresh evaluation. PRØTOCOL re-fetches and validates the pull request before any write; if the head SHA or draft state changed during analysis, no stale results are published.
 
@@ -219,6 +235,7 @@ The templates grant two separate least-privilege layers: workflow job permission
 - Reusable workflows are referenced as `XiONDiGiTaL/protocol/.github/workflows/<name>.yml@v1`.
 - Third-party Actions in this repository's workflows and templates (`actions/checkout`, `actions/setup-node`, `actions/upload-artifact`, and `actions/create-github-app-token`) are pinned to immutable commit SHAs. `actions/create-github-app-token` is pinned to `acaece7d8da19e4b5d04e168913c70a76932682e` (v3.5.0).
 - The action targets the `node24` runtime; GitHub-hosted `ubuntu-latest` runners provide it.
+- The templates pin Semgrep to `1.190.0` in their optional install steps; update the pin deliberately.
 
 ## Push analysis workflow
 
@@ -257,7 +274,7 @@ Key properties:
 
 - Automatic runs are scoped by `push_analysis.repositories` (default `XiONDiGiTaL/EmblemWeave`) and `push_analysis.branches` (default `main`). Tag pushes, branch deletions, non-branch refs, and manual `workflow_dispatch` push requests are skipped.
 - The push job has only `contents: read` and `checks: write`; it cannot push code, comment on commits, or modify pull requests/issues. When the GitHub App identity is configured, the push token is further limited to `metadata: read`, `contents: read`, and `checks: write`.
-- There is no `actions/checkout` step. The action reads commits, diffs, contents, and check runs through the GitHub API and writes one check run named `PRØTOCOL / Push Analysis`.
+- There is no `actions/checkout` step. The action reads commits, diffs, contents, and check runs through the GitHub API and writes one check run named `PRØTOCOL / Push Analysis`. The optional pinned Semgrep install is the only shell step; it receives no secret values and runs before the App token step.
 - A dedicated `protocol-push-${{ github.ref }}` concurrency group serializes pushes on the same ref without cancelling in-progress analysis; duplicate check runs are suppressed by external ID and in-place PATCH updates.
 - Push analysis does not use `pull_request_target`; it is triggered by pushes to the canonical repository.
 - A successful or complete push check is not a replacement for normal CI tests; a neutral check means analysis was incomplete or advisory-only.

@@ -204,12 +204,14 @@ All fields are optional; omitted fields use the defaults shown. The sample `.git
 | --- | --- | --- |
 | `secret_scan.enabled` | `true` | Scans added lines for private keys, provider tokens, and likely secret assignments. Ignores obvious placeholders and test fixtures; skips test directories for generic assignment heuristics. |
 | `pattern_scan.enabled` | `true` | Heuristic added-line checks for injection, unsafe deserialization, weak cryptography, path traversal, and similar patterns. |
-| `semgrep.enabled` | `true` | Runs Semgrep when the `semgrep` executable is available. If missing, the check is reported as skipped; it is not a failure. |
+| `semgrep.enabled` | `true` | Runs Semgrep when the `semgrep` executable is available. The templates install pinned Semgrep (`1.190.0`) by default; set repository variable `PROTOCOL_INSTALL_SEMGREP` to `false` to skip that install. If Semgrep is enabled but the binary is missing, the tool status is `skipped` and PR review or push analysis is marked `incomplete` (neutral check). Set this key to `false` if the check is intentionally disabled, or provide `PROTOCOL_SEMGREP_BIN`. |
 | `semgrep.config` | `auto` | Value passed to `semgrep --config`. `auto` uses Semgrep's automatic rules. |
 | `semgrep.timeout_ms` | `120000` | Semgrep timeout. |
 | `dependency_scan.enabled` | `true` | Queries OSV for vulnerable packages in changed dependency manifests (npm, pip/requirements, Cargo, Go, Ruby, Composer, Maven/Gradle). Only package names, versions, and ecosystems are sent. |
 | `dependency_scan.endpoint` | `https://api.osv.dev/v1/querybatch` | HTTPS endpoint; HTTP is allowed only for localhost. |
 | `include_existing_checks` | `true` | Reads existing check runs on the PR head and includes their status in the summary. The action does not execute PR code or test scripts. |
+
+Semgrep is enabled by default. Review and push templates install pinned Semgrep (`1.190.0`) by default; set repository variable `PROTOCOL_INSTALL_SEMGREP` to `false` to skip the install. Skipping it while `semgrep.enabled` is `true` makes incomplete analyses rather than silently passing; disable Semgrep here or provide `PROTOCOL_SEMGREP_BIN`. See [Semgrep installation and trade-off](WORKFLOWS.md#semgrep-installation-and-trade-off).
 
 ## `pull_requests.ai`
 

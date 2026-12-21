@@ -1,5 +1,9 @@
 # PRØTOCOL — single-workflow install.
 #
+# Review and push jobs install pinned Semgrep by default before the action runs.
+# Set repository variable PROTOCOL_INSTALL_SEMGREP to false to skip that install.
+# The install step never checks out or executes repository or PR code.
+#
 # Copy this file to .github/workflows/protocol.yml and copy
 # .github/protocol.yml (from .github/protocol.yml in the PRØTOCOL repository
 # or docs/CONFIGURATION.md) into your repository.
@@ -74,6 +78,15 @@ jobs:
     env:
       PROTOCOL_APP_CONFIGURED: "${{ secrets.PROTOCOL_APP_ID != '' && secrets.PROTOCOL_APP_PRIVATE_KEY != '' }}"
     steps:
+      - name: Install Semgrep (optional)
+        if: ${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}
+        run: |
+          export PIPX_HOME="$HOME/.local/pipx"
+          export PIPX_BIN_DIR="$HOME/.local/bin"
+          pipx install --force "semgrep==1.190.0"
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+          "$PIPX_BIN_DIR/semgrep" --version
+
       - name: Create PRØTOCOL GitHub App token
         id: protocol-app
         if: ${{ env.PROTOCOL_APP_CONFIGURED == 'true' }}
@@ -191,6 +204,15 @@ jobs:
     env:
       PROTOCOL_APP_CONFIGURED: "${{ secrets.PROTOCOL_APP_ID != '' && secrets.PROTOCOL_APP_PRIVATE_KEY != '' }}"
     steps:
+      - name: Install Semgrep (optional)
+        if: ${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}
+        run: |
+          export PIPX_HOME="$HOME/.local/pipx"
+          export PIPX_BIN_DIR="$HOME/.local/bin"
+          pipx install --force "semgrep==1.190.0"
+          echo "$PIPX_BIN_DIR" >> "$GITHUB_PATH"
+          "$PIPX_BIN_DIR/semgrep" --version
+
       - name: Create PRØTOCOL GitHub App token
         id: protocol-app
         if: ${{ env.PROTOCOL_APP_CONFIGURED == 'true' }}

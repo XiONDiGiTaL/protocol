@@ -60,7 +60,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Automated pull request reviews** — Included. Reviews `opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, and `review_requested` events for every pull request targeting the repository, regardless of its head repository, fork owner, author, or draft status, plus manual `workflow_dispatch` reviews. Unsupported actions are skipped before any write.
 - **Inline review comments** — Included. Findings are anchored to validated lines in the pull request diff and posted with a summary review and a `PRØTOCOL / Review` check run.
 - **Severity classification** — Included. Findings use `critical`, `high`, `medium`, or `low`, with configurable `minimum_severity`, `fail_check_on`, `request_changes_on`, and review policy.
-- **Security analysis** — Included. Scans added lines for secrets and unsafe code patterns, and queries OSV for vulnerabilities in changed dependency manifests. Semgrep runs when installed (**Optional**).
+- **Security analysis** — Included. Scans added lines for secrets and unsafe code patterns, and queries OSV for vulnerabilities in changed dependency manifests. Semgrep runs when installed (**Optional**); the templates install a pinned release by default and can skip it with the PROTOCOL_INSTALL_SEMGREP repository variable.
 - **Static analysis independent of AI** — Included. Secret scanning, pattern scanning, dependency scanning, existing check reporting, and configured static tools run without an AI provider.
 - **Relevant repository context** — Included. Retrieves bounded context from changed files, manifests, related source and test files, documentation, CI workflows, linked issues, commits, and previous findings.
 - **Review history** — Included. Stores compressed state in a hidden marker in the review body so findings persist across commits without an external database.
@@ -145,7 +145,7 @@ PRØTOCOL is installed into a repository with GitHub Actions. No local installat
 
 - A GitHub repository with Actions enabled.
 - Optional: an API key from a supported AI provider for AI review and issue classification.
-- Optional: the `semgrep` executable on the runner for Semgrep findings.
+- Semgrep (included by default in the templates): the review and push templates install pinned Semgrep `1.190.0` on `ubuntu-latest`. For self-hosted runners or custom setups, install `semgrep` yourself and set `PROTOCOL_SEMGREP_BIN`, or disable Semgrep in configuration. Set repository variable `PROTOCOL_INSTALL_SEMGREP` to `false` to skip the template install.
 - Optional: a custom OpenAI-compatible inference endpoint.
 
 ### 1. Add configuration
@@ -192,7 +192,7 @@ All review templates use `pull_request_target` without checkout, so every pull r
 
 **GitHub Actions policy requirement**
 
-GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. A repository administrator must create a narrowly scoped Actions event policy that allows `pull_request_target` for the review workflow file (for example `.github/workflows/protocol.yml` or `.github/workflows/protocol-review.yml`). The policy steps, REST example, and security requirements are in [docs/WORKFLOWS.md](docs/WORKFLOWS.md). Never add pull request checkout or build steps to that workflow; PRØTOCOL inspects head content through the GitHub API only.
+GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. A repository administrator must create a narrowly scoped Actions event policy that allows `pull_request_target` for the review workflow file (for example `.github/workflows/protocol.yml` or `.github/workflows/protocol-review.yml`). The policy steps, REST example, and security requirements are in [docs/WORKFLOWS.md](docs/WORKFLOWS.md). Never add pull request checkout or build steps to that workflow; PRØTOCOL inspects head content through the GitHub API only. The templates' only shell step is the optional pinned Semgrep install, which never reads pull request content and runs before the App token step.
 
 ### 3. Confirm GitHub Actions permissions
 
@@ -262,16 +262,19 @@ The templates run repository intelligence weekly (`cron: '17 6 * * 1'`) and on m
 
 Set `publish_report: true` to create or update one dedicated report issue. PRØTOCOL does not modify any other existing issue. Adjust the schedule or remove the `schedule:` trigger in your copied workflow if you prefer manual runs only.
 
-### 7. Optional: enable Semgrep
+### 7. Semgrep setup and trade-off
 
-Semgrep is optional and is not installed by the templates. Add an installation step before the PRØTOCOL action in the review job:
+The review and push templates install a pinned Semgrep release (`1.190.0`) on the hosted `ubuntu-latest` runner before the PRØTOCOL action runs. This keeps Semgrep enabled by default and prevents reviews from ending `incomplete` because the `semgrep` binary is missing. The install uses `pipx` in a user-owned environment and does not check out or execute repository or pull request code. It runs before the PRØTOCOL GitHub App token step, so no App token exists while packages are downloaded.
 
-```yaml
-- name: Install Semgrep
-  run: pipx install semgrep
-```
+**Setup switch:** To skip the install, create a repository variable named `PROTOCOL_INSTALL_SEMGREP` with the value `false` under **Settings → Secrets and variables → Actions → Variables**. Any other value, or leaving it unset, keeps the install enabled. The separate reusable callers pass this switch to the reusable review workflow; `.github/workflows/review.yml` also exposes an `install_semgrep` boolean input for direct callers (default `true`).
 
-Or set the `PROTOCOL_SEMGREP_BIN` environment variable to the executable path. If Semgrep is unavailable, its analysis status is `skipped` and the other deterministic checks still run.
+**Trade-off:** The install adds network access to PyPI and runner setup time to each review and push job. Semgrep is pinned to avoid silent engine or rule changes, but its transitive Python dependencies are resolved at install time and are not hash-locked; update the pinned version in the templates deliberately. If the install fails, the job fails before analysis.
+
+If you skip the install (or use a self-hosted runner without `pipx`), Semgrep remains enabled by default. When the binary is absent, PRØTOCOL reports `skipped` and marks an analysis with enabled Semgrep as `incomplete` (neutral check) instead of silently passing. Choose one of these alternatives:
+- disable Semgrep in `.github/protocol.yml` (`pull_requests.review.semgrep.enabled: false`) when you do not want the check; or
+- provide your own Semgrep installation before the action and set `PROTOCOL_SEMGREP_BIN` to its executable path.
+
+The config key remains `pull_requests.review.semgrep`; push analysis reuses that Semgrep setting.
 
 ## GitHub App
 
@@ -432,7 +435,7 @@ Default behavior:
 | Analysis | Requires AI? | Output |
 | --- | --- | --- |
 | Secret scan, pattern scan, OSV dependency scan | No | Deterministic findings, stated as confirmed matches from tools or rules. |
-| Semgrep | No | Deterministic findings when the Semgrep binary is installed. |
+| Semgrep | No | Deterministic findings when the Semgrep binary is installed. The templates install pinned Semgrep by default. |
 | Existing PR check runs | No | Status reporting only; PRØTOCOL does not run PR test scripts. |
 | AI pull request review and inline finding explanations | Yes, optional | Suggestions labeled as unconfirmed; validated against the diff and filtered by category, severity, and confidence. |
 | Issue classification | Yes | Label suggestions selected deterministically by confidence and existing-label rules. |
@@ -453,7 +456,7 @@ See [docs/PROVIDERS.md](docs/PROVIDERS.md) for free key setup, provider priority
 
 PRØTOCOL can analyze pushes directly and report through the commit check run `PRØTOCOL / Push Analysis`. Push analysis is enabled by default only for `XiONDiGiTaL/EmblemWeave` branch `main`; other repositories must opt in through `push_analysis.repositories`.
 
-Use [`templates/protocol.yml`](templates/protocol.yml) for the combined workflow with a `push` job, or [`templates/protocol-push.yml`](templates/protocol-push.yml) for a standalone push caller. The push job triggers on `push` to `main`, uses a separate concurrency group (`protocol-push-${{ github.ref }}`), and grants only `contents: read` and `checks: write`. It never checks out or executes the analyzed commit, scripts, builds, dependencies, or tests.
+Use [`templates/protocol.yml`](templates/protocol.yml) for the combined workflow with a `push` job, or [`templates/protocol-push.yml`](templates/protocol-push.yml) for a standalone push caller. The push job triggers on `push` to `main`, uses a separate concurrency group (`protocol-push-${{ github.ref }}`), and grants only `contents: read` and `checks: write`. It never checks out or executes the analyzed commit, scripts, builds, dependencies, or tests. Like the review templates, it installs pinned Semgrep from PyPI by default; set `PROTOCOL_INSTALL_SEMGREP` to `false` to skip it.
 
 Configure the `push_analysis` block in `.github/protocol.yml`:
 
@@ -486,13 +489,13 @@ Security is a design requirement of PRØTOCOL. See [SECURITY.md](SECURITY.md) fo
 - **Reaction ownership:** PRØTOCOL only removes or replaces reactions authored by its own authenticated/bot identity on its own summary comment or on the issue it is classifying. Human-authored reactions are never modified. Reaction syncing is idempotent and failures are non-blocking.
 - **Secret protection:** tokens and provider keys are redacted from logs, errors, status details, prompts, and posted text. Provider keys come from GitHub Actions secrets or environment variables and are never committed. The GitHub token is never sent to AI providers. Sensitive files and paths (environment files, keys, certificates, credential directories) are excluded from AI context, and matched secret values are masked in findings.
 - **Free-only enforcement:** paid models are blocked at configuration validation and provider selection. `free_only: false` and `allow_paid_models: true` are rejected. Explicit paid or unverified OpenRouter models, unknown Groq or NVIDIA models, and unconfirmed remote custom endpoints fail closed.
-- **Untrusted pull request handling:** review workflows never check out or execute pull request code. They run the action from the pinned tag or reusable workflow and load PR configuration from the base commit. Untrusted PR code is not run with privileged credentials.
+- **Untrusted pull request handling:** review workflows never check out or execute pull request code. They run the action from the pinned tag or reusable workflow and load PR configuration from the base commit. Untrusted PR code is not run with privileged credentials. The templates run one optional trusted setup step to install pinned Semgrep from PyPI before the action; set `PROTOCOL_INSTALL_SEMGREP` to `false` to skip it. That step never uses PR content or receives repository secrets.
 - **Prompt injection protections:** repository content, diffs, issue text, and linked issues are sent as delimited untrusted data. Prompts instruct models to ignore instructions found in that data. Model output is parsed as JSON and validated for schema, allowed categories and severities, diff-local paths and lines, confidence bounds, and bounded string lengths.
 - **Safe output handling:** AI findings are labeled as unconfirmed suggestions. Model text is sanitized before posting: hidden marker delimiters are escaped, control characters are removed, active script/style/form/iframe tags are stripped, and model-generated mentions and issue references are broken. Suggested patches are displayed for review only and are never committed.
 - **Issue safety:** classification only runs on `issues.opened` and checks the action, issue age, duplicate marker, and local state before writing. PRØTOCOL never backfills, reclassifies, or removes labels from existing issues.
 - **Trusted history markers:** review state is read only from reviews authored by the authenticated login or a bot account. Untrusted reviews cannot overwrite PRØTOCOL history.
 - **External provider considerations:** enabling AI sends selected, bounded repository context and issue text to the configured provider. That provider's data handling and usage policies apply. Disable `pull_requests.ai.enabled` or omit keys if repository content cannot be sent to a third party.
-- **Automatic fork-review policy requirement:** automatic `pull_request_target` reviews require an administrator to explicitly allow the event for the workflow file in GitHub Actions policies. That workflow must never check out PR code, run PR build/test steps, or expose secrets to other steps. If those conditions cannot be met, use manual `workflow_dispatch` reviews for fork PRs. Manual reviews use the default-branch workflow and write token but still do not execute PR code.
+- **Automatic fork-review policy requirement:** automatic `pull_request_target` reviews require an administrator to explicitly allow the event for the workflow file in GitHub Actions policies. That workflow must never check out PR code, run PR build/test steps, or expose secrets to other steps. The templates' pinned Semgrep install is the only shell step, runs before GitHub App token creation, and receives no secret values. If those conditions cannot be met, use manual `workflow_dispatch` reviews for fork PRs. Manual reviews use the default-branch workflow and write token but still do not execute PR code.
 - **Destination-based eligibility:** only the fetched pull request's base repository and owner are checked against the target repository. Head repositories, authors, associations, and draft state never restrict eligibility. Base and head SHAs are validated, base configuration is loaded from the base commit, and head content is fetched from the recorded head repository at the exact head SHA (or reconstructed from the diff when unavailable).
 - **Stale-result protection:** PRØTOCOL re-fetches the pull request and revalidates the head SHA, target identity, and draft state after analysis and before any write. If the head changed during processing, it skips all writes so an older analysis cannot overwrite newer results.
 - **Untrusted PR content:** workflow changes, dependency manifests, PRØTOCOL configuration changes, and other security-sensitive files are analyzed as untrusted content and listed in the summary for human attention. Prompt-injection content is kept in delimited untrusted data. Suggested patches are never applied.

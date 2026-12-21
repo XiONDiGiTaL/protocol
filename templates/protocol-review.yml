@@ -1,4 +1,8 @@
 # PRØTOCOL — pull request review caller for the reusable workflow.
+#
+# The reusable review workflow installs pinned Semgrep by default before the action runs.
+# Set repository variable PROTOCOL_INSTALL_SEMGREP to false to skip that install.
+# The install step never checks out or executes pull request code.
 # Copy to .github/workflows/protocol-review.yml.
 #
 # The reusable workflow runs XiONDiGiTaL/protocol@v1 directly. It does not
@@ -46,4 +50,5 @@ jobs:
     with:
       pr_number: ${{ github.event.inputs.pr_number }}
       force: ${{ github.event.inputs.force }}
+      install_semgrep: ${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}
     secrets: inherit

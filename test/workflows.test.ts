@@ -80,6 +80,32 @@ function getJob(workflow: Workflow, name: string): Job {
   return job;
 }
 
+const SEMGREP_VERSION = '1.190.0';
+const SEMGREP_INSTALL_STEP_NAME = 'Install Semgrep (optional)';
+const SEMGREP_INSTALL_CONDITION = "${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}";
+const SEMGREP_REUSABLE_CONDITION = "${{ inputs.install_semgrep }}";
+const SEMGREP_INSTALL_COMMAND = [
+  "export PIPX_HOME=\"$HOME/.local/pipx\"",
+  "export PIPX_BIN_DIR=\"$HOME/.local/bin\"",
+  "pipx install --force \"semgrep==1.190.0\"",
+  "echo \"$PIPX_BIN_DIR\" >> \"$GITHUB_PATH\"",
+  "\"$PIPX_BIN_DIR/semgrep\" --version",
+].join('\n');
+
+function assertPinnedSemgrepStep(
+  step: Record<string, any> | undefined,
+  location: string,
+  expectedCondition: string
+): void {
+  assert.ok(step, `${location} must have the pinned Semgrep install step`);
+  assert.equal(step.name, SEMGREP_INSTALL_STEP_NAME, `${location} Semgrep step name`);
+  assert.equal(step.uses, undefined, `${location} Semgrep step must use run`);
+  assert.equal(step.env, undefined, `${location} Semgrep step must not receive environment values`);
+  assert.equal(String(step.run ?? '').trim(), SEMGREP_INSTALL_COMMAND, `${location} Semgrep install must use the exact pinned command`);
+  assert.match(String(step.run ?? ''), /semgrep==1\.190\.0/);
+  assert.equal(String(step.if ?? '').trim(), expectedCondition, `${location} Semgrep install condition`);
+}
+
 function assertReviewWorkflowIsSafe(
   relativePath: string,
   options: { jobName: string; reusable?: boolean; workflowCall?: boolean } = { jobName: 'review' }
@@ -112,10 +138,23 @@ function assertReviewWorkflowIsSafe(
   } else {
     const steps = job.steps as Array<Record<string, any>>;
     assert.ok(Array.isArray(steps) && steps.length > 0);
+    let semgrepInstallSteps = 0;
     for (const step of steps) {
-      assert.equal(step.run, undefined, `${relativePath} must not execute shell/PR code`);
+      if (step.run !== undefined) {
+        assertPinnedSemgrepStep(
+          step,
+          `${relativePath}#${options.jobName}`,
+          options.workflowCall ? SEMGREP_REUSABLE_CONDITION : SEMGREP_INSTALL_CONDITION
+        );
+        semgrepInstallSteps += 1;
+      }
       assert.equal(String(step.uses ?? '').startsWith('actions/checkout'), false, `${relativePath} must not check out PR code`);
     }
+    assert.equal(
+      semgrepInstallSteps,
+      1,
+      `${relativePath}#${options.jobName} must include the pinned Semgrep install step`
+    );
   }
   return workflow;
 }
@@ -220,7 +259,7 @@ test('self-review workflow uses the same owner-independent pull_request_target l
   assertReviewWorkflowIsSafe('.github/workflows/self-review.yml', { jobName: 'review', reusable: true });
 });
 
-test('review templates do not contain stale head-repository guards or checkout/run steps', () => {
+test('review templates do not contain stale head-repository guards or arbitrary shell steps', () => {
   const files = [
     'templates/protocol.yml',
     'templates/protocol-review.yml',
@@ -240,8 +279,12 @@ test('review templates do not contain stale head-repository guards or checkout/r
           if (String(step.uses ?? '').startsWith('actions/checkout')) {
             assert.fail(`${file} job ${jobName} must not check out code in a review workflow`);
           }
-          if (step.run !== undefined && ['protocol', 'review'].includes(jobName)) {
-            assert.fail(`${file} job ${jobName} must not run shell commands`);
+                    if (step.run !== undefined && ['protocol', 'review'].includes(jobName)) {
+            assertPinnedSemgrepStep(
+              step,
+              `${file}#${jobName}`,
+              file === '.github/workflows/review.yml' ? SEMGREP_REUSABLE_CONDITION : SEMGREP_INSTALL_CONDITION
+            );
           }
         }
       }
@@ -265,4 +308,56 @@ test('third-party GitHub Actions are pinned to immutable commit SHAs in workflow
     }
   }
   assert.ok(checked >= 4, 'expected to verify checkout, setup-node, and upload-artifact references');
+});
+
+test('templates install pinned Semgrep before token creation with a repository switch', () => {
+  const single = loadWorkflow('templates/protocol.yml');
+  for (const jobName of ['review', 'push']) {
+    const job = getJob(single, jobName);
+    const steps = job.steps as Array<Record<string, any>>;
+    const install = steps.find((step) => step.name === SEMGREP_INSTALL_STEP_NAME);
+    assertPinnedSemgrepStep(install, `templates/protocol.yml#${jobName}`, SEMGREP_INSTALL_CONDITION);
+    const appIndex = steps.findIndex((step) => String(step.uses ?? '').startsWith('actions/create-github-app-token@'));
+    assert.ok(appIndex >= 0, `templates/protocol.yml#${jobName} must have the App token step`);
+    assert.ok(steps.indexOf(install!) < appIndex, `templates/protocol.yml#${jobName} must install Semgrep before token creation`);
+    const actionIndex = steps.findIndex((step) => String(step.uses ?? '').startsWith('XiONDiGiTaL/protocol@'));
+    assert.ok(actionIndex >= 0, `templates/protocol.yml#${jobName} must run PRØTOCOL`);
+    assert.ok(steps.indexOf(install!) < actionIndex, `templates/protocol.yml#${jobName} must install Semgrep before PRØTOCOL`);
+  }
+  const pushTemplate = loadWorkflow('templates/protocol-push.yml');
+  const pushJob = getJob(pushTemplate, 'push');
+  const pushSteps = pushJob.steps as Array<Record<string, any>>;
+  const pushInstall = pushSteps.find((step) => step.name === SEMGREP_INSTALL_STEP_NAME);
+  assertPinnedSemgrepStep(pushInstall, 'templates/protocol-push.yml#push', SEMGREP_INSTALL_CONDITION);
+  const pushAppIndex = pushSteps.findIndex((step) => String(step.uses ?? '').startsWith('actions/create-github-app-token@'));
+  assert.ok(pushAppIndex >= 0);
+  assert.ok(pushSteps.indexOf(pushInstall!) < pushAppIndex);
+  const reusable = loadWorkflow('.github/workflows/review.yml');
+  const input = reusable.on?.workflow_call?.inputs?.install_semgrep;
+  assert.ok(input, 'reusable review workflow must expose install_semgrep');
+  assert.equal(input.type, 'boolean');
+  assert.equal(input.required, false);
+  assert.equal(input.default, true);
+  const reusableJob = getJob(reusable, 'review');
+  const reusableSteps = reusableJob.steps as Array<Record<string, any>>;
+  const reusableInstall = reusableSteps.find((step) => step.name === SEMGREP_INSTALL_STEP_NAME);
+  assertPinnedSemgrepStep(reusableInstall, '.github/workflows/review.yml#review', SEMGREP_REUSABLE_CONDITION);
+  const reusableAppIndex = reusableSteps.findIndex((step) => String(step.uses ?? '').startsWith('actions/create-github-app-token@'));
+  assert.ok(reusableAppIndex >= 0);
+  assert.ok(reusableSteps.indexOf(reusableInstall!) < reusableAppIndex);
+  for (const [file, jobName] of [
+    ['templates/protocol-review.yml', 'protocol'],
+    ['templates/protocol-review-target.yml', 'protocol'],
+    ['.github/workflows/self-review.yml', 'review']
+  ] as const) {
+    const caller = loadWorkflow(file);
+    const job = getJob(caller, jobName);
+    assert.ok(String(job.uses).includes('.github/workflows/review.yml@'));
+    assert.equal(job.with?.install_semgrep, SEMGREP_INSTALL_CONDITION, `${file} must forward PROTOCOL_INSTALL_SEMGREP to the reusable workflow`);
+  }
+  for (const jobName of ['issues', 'intelligence']) {
+    const job = getJob(single, jobName);
+    const steps = job.steps as Array<Record<string, any>>;
+    assert.equal(steps.some((step) => step.name === SEMGREP_INSTALL_STEP_NAME), false, `${jobName} job must not install Semgrep`);
+  }
 });

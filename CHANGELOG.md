@@ -6,6 +6,11 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Added
 
+- **Pinned optional Semgrep setup for templates** (`templates/protocol.yml`, `templates/protocol-push.yml`, `templates/protocol-review.yml`, `templates/protocol-review-target.yml`, `.github/workflows/review.yml`, `.github/workflows/self-review.yml`, `test/workflows.test.ts`)
+  - Review and push jobs install pinned Semgrep `1.190.0` via `pipx` before the PRØTOCOL action and before GitHub App token creation, so enabled Semgrep no longer marks analysis `incomplete` merely because the runner lacks the binary.
+  - Set repository variable `PROTOCOL_INSTALL_SEMGREP` to `false` to skip the install; direct reusable-workflow callers can pass `install_semgrep: false`. Skipping the install leaves Semgrep enabled by default and causes `incomplete` unless Semgrep is disabled in configuration or provided through `PROTOCOL_SEMGREP_BIN`.
+  - Updated workflow safety tests to allow only the exact pinned Semgrep install command in review jobs while still rejecting arbitrary shell steps, checkout, and other run commands. Documented security, runtime, and supply-chain trade-offs in README, `docs/WORKFLOWS.md`, `docs/CONFIGURATION.md`, and `SECURITY.md`.
+
 - **History trust hardening** (`src/reporting.ts`, `src/reactions.ts`, `src/review.ts`, `src/push-report.ts`, `test/helpers/fake-github.ts`, `test/helpers/push-mock.ts`, `test/history-trust.test.ts`)
   - Review history, PR summary comments, and review-decision checks trust only `protocol-reviews[bot]` (PRØTOCOL Reviews App ID `6325744`), legacy `github-actions[bot]`, or the exact authenticated human login; other bots are rejected even if `/user` returns them.
   - Push history and duplicate check-run lookup trust only check runs from the PRØTOCOL Reviews App (App ID `6325744`, slug `protocol-reviews`) or legacy GitHub Actions (App ID `15368`, slug `github-actions`); check runs from other apps are ignored.

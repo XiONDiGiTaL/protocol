@@ -1,5 +1,9 @@
 # PRØTOCOL — explicit pull_request_target review caller.
 #
+# The reusable review workflow installs pinned Semgrep by default before the action runs.
+# Set repository variable PROTOCOL_INSTALL_SEMGREP to false to skip that install.
+# The install step never checks out or executes pull request code.
+#
 # Copy this file to .github/workflows/protocol-review-target.yml when you want
 # an Actions event policy scoped to a dedicated workflow filename. Do not copy
 # it together with templates/protocol-review.yml; both review the same events.
@@ -44,4 +48,6 @@ jobs:
       issues: write
       checks: write
     uses: XiONDiGiTaL/protocol/.github/workflows/review.yml@v1
+    with:
+      install_semgrep: ${{ vars.PROTOCOL_INSTALL_SEMGREP != 'false' }}
     secrets: inherit
