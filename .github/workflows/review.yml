@@ -78,7 +78,7 @@ jobs:
           permission-checks: write
 
       - name: Run PRØTOCOL review
-        uses: XiONDiGiTaL/protocol@v1
+        uses: XiONDiGiTaL/protocol@cec8e317bc8ffaeacde8ad6a409923e7ee64ee36
         with:
           github_token: ${{ steps.protocol-app.outputs.token || github.token }}
           ai_api_key: ${{ secrets.AI_API_KEY }}

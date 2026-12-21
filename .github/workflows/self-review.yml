@@ -34,7 +34,7 @@ jobs:
       pull-requests: write
       issues: write
       checks: write
-    uses: XiONDiGiTaL/protocol/.github/workflows/review.yml@v1
+    uses: ./.github/workflows/review.yml
     with:
       pr_number: ${{ github.event.inputs.pr_number }}
       force: ${{ github.event.inputs.force == 'true' }}
