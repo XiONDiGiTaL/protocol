@@ -47,6 +47,7 @@ export class PushMockServer {
   aiStatus = 200;
   aiPrompts: unknown[] = [];
   osvVulns: Array<Record<string, unknown>> = [];
+  checkRunWriteStatus: number | null = null;
   nextId = 5000;
   server!: http.Server;
   baseUrl = '';
@@ -159,6 +160,9 @@ export class PushMockServer {
     }
 
     if (method === 'POST' && path === `${prefix}/check-runs`) {
+      if (this.checkRunWriteStatus !== null) {
+        return this.send(res, this.checkRunWriteStatus, { message: 'Checks write permission required' });
+      }
       const input = (body ?? {}) as Record<string, unknown>;
       const headSha = String(input.head_sha ?? '');
       this.nextId += 1;
@@ -176,6 +180,9 @@ export class PushMockServer {
 
     const checkRunPatch = path.match(new RegExp(`^${this.escape(prefix)}/check-runs/(\\d+)$`));
     if (method === 'PATCH' && checkRunPatch?.[1]) {
+      if (this.checkRunWriteStatus !== null) {
+        return this.send(res, this.checkRunWriteStatus, { message: 'Checks write permission required' });
+      }
       const id = Number(checkRunPatch[1]);
       for (const runs of this.checkRuns.values()) {
         const index = runs.findIndex((run) => run.id === id);

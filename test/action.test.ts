@@ -4,6 +4,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runAction } from '../src/action.js';
+import { Logger } from '../src/logger.js';
 import { startFakeGitHub } from './helpers/fake-github.js';
 import type { ProcessRunner } from '../src/static/semgrep.js';
 
@@ -137,6 +138,100 @@ test('unsafe config paths, missing tokens, and invalid pull request numbers are 
       }),
     /pr_number must be a positive integer/
   );
+});
+
+test('all supported pull_request actions route to review and unsupported actions skip', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-pr-routing-'));
+  const ghServer = await startFakeGitHub((gh) => {
+    gh.seedDefaultConfig('general:\n  enabled: false\n');
+  });
+  try {
+    for (const action of ['opened', 'reopened', 'synchronize', 'ready_for_review']) {
+      const result = await runAction({
+        env: envFor(ghServer.gh, stateDir),
+        eventName: 'pull_request',
+        eventPayload: {
+          action,
+          number: 1,
+          pull_request: {
+            number: 1,
+            base: { sha: ghServer.gh.mainSha },
+            head: { sha: 'head-sha', repo: { full_name: `${ghServer.gh.owner}/${ghServer.gh.repo}` } }
+          }
+        }
+      });
+      assert.equal(result.mode, 'skip');
+      assert.match(result.reason ?? '', /disabled in configuration/);
+    }
+    const closed = await runAction({
+      env: envFor(ghServer.gh, stateDir),
+      eventName: 'pull_request',
+      eventPayload: {
+        action: 'closed',
+        number: 1,
+        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-sha' } }
+      }
+    });
+    assert.equal(closed.skipped, true);
+    assert.match(closed.reason ?? '', /not supported/);
+    assert.ok(ghServer.gh.requestLog.every((request) => request.method === 'GET'));
+  } finally {
+    await ghServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('review check-run permission failure is logged and the review still posts', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-check-permission-'));
+  const logs: string[] = [];
+  const ghServer = await startFakeGitHub((gh) => {
+    gh.seedDefaultConfig('pull_requests:\n  ai:\n    enabled: false\nreactions:\n  enabled: false\n');
+    gh.setContent('head-sha', 'src/eval.ts', 'export function run(input: string) { return eval(input); }\n');
+    gh.addPull({
+      number: 1,
+      title: 'Add dynamic evaluation',
+      body: 'Adds an eval call.',
+      baseSha: gh.mainSha,
+      headSha: 'head-sha',
+      files: [
+        {
+          filename: 'src/eval.ts',
+          status: 'added',
+          additions: 1,
+          patch: '@@ -0,0 +1,1 @@\n+export function run(input: string) { return eval(input); }'
+        }
+      ]
+    });
+    gh.failCheckRunsStatus = 403;
+  });
+  try {
+    const result = await runAction({
+      env: envFor(ghServer.gh, stateDir),
+      eventName: 'pull_request',
+      eventPayload: {
+        action: 'opened',
+        number: 1,
+        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-sha' } }
+      },
+      semgrepRunner: noSemgrep,
+      sleepFn: async () => {},
+      logger: new Logger({ level: 'warn', sink: (line) => logs.push(line) })
+    });
+    assert.equal(result.mode, 'review');
+    assert.equal(result.review?.checkConclusion, 'failure');
+    assert.equal(ghServer.gh.reviews.get(1)?.length, 1);
+    assert.equal((ghServer.gh.checkRuns.get('head-sha') ?? []).filter((check) => check.name === 'PRØTOCOL / Review').length, 0);
+    assert.ok(
+      logs.some(
+        (line) =>
+          line.includes('Could not create PRØTOCOL check run') &&
+          line.includes('HTTP 403: Checks write permission required')
+      )
+    );
+  } finally {
+    await ghServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
 });
 
 test('general.enabled false skips all work, and manual issue classification is rejected', async () => {

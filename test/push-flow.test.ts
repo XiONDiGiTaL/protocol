@@ -240,6 +240,91 @@ test('annotation limit and secret scanning are enforced for push findings', asyn
   });
 });
 
+test('push analysis handles added, modified, renamed, and removed files', async () => {
+  await withHarness(async (mock, stateDir) => {
+    const files: MockFile[] = [
+      {
+        filename: 'src/added.ts',
+        status: 'added',
+        patch: '@@ -0,0 +1,1 @@\n+export const added = 1;',
+        additions: 1,
+        deletions: 0,
+        changes: 1
+      },
+      {
+        filename: 'src/modified.ts',
+        status: 'modified',
+        patch: '@@ -1 +1 @@\n-export const v = 1;\n+export const v = 2;',
+        additions: 1,
+        deletions: 1,
+        changes: 2
+      },
+      {
+        filename: 'src/new-name.ts',
+        previous_filename: 'src/old-name.ts',
+        status: 'renamed',
+        patch: '@@ -1 +1 @@\n-export const old = 1;\n+export const renamed = 1;',
+        additions: 1,
+        deletions: 1,
+        changes: 2
+      },
+      {
+        filename: 'src/removed.ts',
+        status: 'removed',
+        patch: '@@ -1 +0,0 @@\n-export const removed = 1;',
+        additions: 0,
+        deletions: 1,
+        changes: 1
+      }
+    ];
+    mock.setConfig(B, configFor());
+    mock.seedContent(B, files, {
+      'src/added.ts': 'export const added = 1;\n',
+      'src/modified.ts': 'export const v = 2;\n',
+      'src/new-name.ts': 'export const renamed = 1;\n'
+    });
+    mock.addCompare(A, B, { commits: [{ sha: B, message: 'four file statuses' }], files });
+    const result = await runPushAction(mock, stateDir, A, B);
+    assert.equal(result.mode, 'push');
+    assert.equal(result.push?.complete, true);
+    assert.equal(result.push?.filesCount, 4);
+    assert.equal(result.push?.analyzedFilesCount, 4);
+    const output = outputsOf(mock.pushRunsFor(B)[0]!);
+    assert.match(output.text, /`added` `src\/added\.ts`/);
+    assert.match(output.text, /`modified` `src\/modified\.ts`/);
+    assert.match(output.text, /`renamed` `src\/new-name\.ts` ← `src\/old-name\.ts`/);
+    assert.match(output.text, /`removed` `src\/removed\.ts`/);
+    assert.ok(mock.requests.some((request) => request.path.endsWith('/contents/src/new-name.ts')));
+    assert.ok(!mock.requests.some((request) => request.path.endsWith('/contents/src/removed.ts')));
+    assert.ok(!mock.requests.some((request) => request.path.endsWith('/contents/src/old-name.ts')));
+  });
+});
+
+test('push check-run permission failure surfaces a useful GitHub API error', async () => {
+  await withHarness(async (mock, stateDir) => {
+    const files: MockFile[] = [
+      {
+        filename: 'src/safe.ts',
+        status: 'added',
+        patch: '@@ -0,0 +1,1 @@\n+export const answer = 42;',
+        additions: 1,
+        deletions: 0,
+        changes: 1
+      }
+    ];
+    mock.setConfig(B, configFor());
+    mock.seedContent(B, files, { 'src/safe.ts': 'export const answer = 42;\n' });
+    mock.addCompare(A, B, { commits: [{ sha: B, message: 'safe push' }], files });
+    mock.checkRunWriteStatus = 403;
+    await assert.rejects(
+      () => runPushAction(mock, stateDir, A, B),
+      /GitHub API POST \/repos\/XiONDiGiTaL\/protocol\/check-runs failed with HTTP 403: Checks write permission required/
+    );
+    assert.ok(mock.requests.some((request) => request.method === 'POST' && request.path === '/repos/XiONDiGiTaL/protocol/check-runs'));
+    assert.equal(mock.pushRunsFor(B).length, 0);
+  });
+});
+
 test('duplicate push analysis is suppressed and force reanalysis updates the existing check run', async () => {
   await withHarness(async (mock, stateDir) => {
     const files: MockFile[] = [
