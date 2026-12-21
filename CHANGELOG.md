@@ -6,6 +6,11 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Added
 
+- **History trust hardening** (`src/reporting.ts`, `src/reactions.ts`, `src/review.ts`, `src/push-report.ts`, `test/helpers/fake-github.ts`, `test/helpers/push-mock.ts`, `test/history-trust.test.ts`)
+  - Review history, PR summary comments, and review-decision checks trust only `protocol-reviews[bot]` (PRØTOCOL Reviews App ID `6325744`), legacy `github-actions[bot]`, or the exact authenticated human login; other bots are rejected even if `/user` returns them.
+  - Push history and duplicate check-run lookup trust only check runs from the PRØTOCOL Reviews App (App ID `6325744`, slug `protocol-reviews`) or legacy GitHub Actions (App ID `15368`, slug `github-actions`); check runs from other apps are ignored.
+  - Added `test/history-trust.test.ts` tests that reject other bots and apps while confirming trusted App and legacy `github-actions[bot]` history remain readable.
+
 - **GitHub App identity support** (`action.yml`, `.github/workflows/review.yml`, `.github/workflows/issues.yml`, `.github/workflows/intelligence.yml`, `templates/protocol.yml`, `templates/protocol-push.yml`, `test/workflows.test.ts`)
   - Workflows and templates can mint short-lived, repository-scoped PRØTOCOL GitHub App installation tokens with `actions/create-github-app-token` when `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY` repository secrets exist. The App token is used for PR reviews, comments, reactions, labels, issue comments, and check runs, so attribution appears under the App's bot identity instead of `github-actions[bot]`.
   - Each job requests only its required App permissions: metadata read; contents read; pull-requests write or read; issues write; checks write. Commit statuses, administration, organization, workflow, and contents write permissions are not requested.

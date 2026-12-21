@@ -234,7 +234,7 @@ export async function preparePrSummaryComment(input: {
     (comment) =>
       typeof comment.body === 'string' &&
       comment.body.includes(PR_SUMMARY_MARKER) &&
-      isTrustedGitHubAuthor(comment.user, input.trustedLogin)
+      isTrustedGitHubAuthor(comment.user, input.trustedLogin, comment.performed_via_github_app)
   );
   const body = formatPrSummaryComment({
     status: 'in_progress',

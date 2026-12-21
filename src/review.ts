@@ -135,7 +135,7 @@ function hasExistingReviewDecision(
     if (String(review.commit_id ?? '') !== headSha) return false;
     const state = String(review.state ?? '').toUpperCase();
     if (state !== 'APPROVED' && state !== 'CHANGES_REQUESTED') return false;
-    return isTrustedGitHubAuthor(review.user, trustedLogin);
+    return isTrustedGitHubAuthor(review.user, trustedLogin, review.performed_via_github_app);
   });
 }
 

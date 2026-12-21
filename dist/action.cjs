@@ -7525,12 +7525,45 @@ var STATE_MARKER = /<!--\s*protocol:state:(v[12]):([A-Za-z0-9_-]+)\s*-->/g;
 var ISSUE_MARKER = /<!--\s*protocol:issue:v1:([A-Za-z0-9_-]+)\s*-->/g;
 var INTELLIGENCE_MARKER = "<!-- protocol:intelligence:v1 -->";
 var PR_SUMMARY_MARKER = "<!-- protocol:pr-summary:v1 -->";
-function isTrustedGitHubAuthor(user, trustedLogin) {
+var PROTOCOL_REVIEWS_APP_ID = 6325744;
+var PROTOCOL_REVIEWS_APP_SLUG = "protocol-reviews";
+var PROTOCOL_REVIEWS_BOT_LOGIN = "protocol-reviews[bot]";
+var LEGACY_ACTIONS_APP_ID = 15368;
+var LEGACY_ACTIONS_APP_SLUG = "github-actions";
+var LEGACY_ACTIONS_BOT_LOGIN = "github-actions[bot]";
+function matchesExpectedApp(app, expectedId, expectedSlug, allowMissing) {
+  if (app === void 0 || app === null) return allowMissing;
+  if (!isRecord(app)) return false;
+  const id = typeof app.id === "number" && Number.isInteger(app.id) ? app.id : void 0;
+  const slug = typeof app.slug === "string" ? app.slug : void 0;
+  if (id === void 0 && slug === void 0) return false;
+  if (id !== void 0 && id !== expectedId) return false;
+  if (slug !== void 0 && slug !== expectedSlug) return false;
+  return true;
+}
+function isTrustedGitHubAuthor(user, trustedLogin, performedViaGitHubApp) {
   const record = isRecord(user) ? user : {};
   const login = typeof record.login === "string" ? record.login : "";
   const type = typeof record.type === "string" ? record.type : "";
   if (!login) return false;
-  return trustedLogin ? login === trustedLogin || trustedLogin === "github-actions[bot]" && type === "Bot" && login.endsWith("[bot]") : type === "Bot" && login.endsWith("[bot]");
+  if (login === PROTOCOL_REVIEWS_BOT_LOGIN) {
+    return type === "Bot" && matchesExpectedApp(performedViaGitHubApp, PROTOCOL_REVIEWS_APP_ID, PROTOCOL_REVIEWS_APP_SLUG, true);
+  }
+  if (login === LEGACY_ACTIONS_BOT_LOGIN) {
+    return type === "Bot" && matchesExpectedApp(performedViaGitHubApp, LEGACY_ACTIONS_APP_ID, LEGACY_ACTIONS_APP_SLUG, true);
+  }
+  if (type === "Bot" || login.endsWith("[bot]")) return false;
+  return Boolean(trustedLogin && login === trustedLogin);
+}
+function isTrustedHistoryApp(app) {
+  if (!isRecord(app)) return false;
+  const id = typeof app.id === "number" && Number.isInteger(app.id) ? app.id : void 0;
+  const slug = typeof app.slug === "string" ? app.slug : void 0;
+  if (id === PROTOCOL_REVIEWS_APP_ID) return slug === void 0 || slug === PROTOCOL_REVIEWS_APP_SLUG;
+  if (slug === PROTOCOL_REVIEWS_APP_SLUG) return id === void 0 || id === PROTOCOL_REVIEWS_APP_ID;
+  if (id === LEGACY_ACTIONS_APP_ID) return slug === void 0 || slug === LEGACY_ACTIONS_APP_SLUG;
+  if (slug === LEGACY_ACTIONS_APP_SLUG) return id === void 0 || id === LEGACY_ACTIONS_APP_ID;
+  return false;
 }
 function encodeStateMarker(state) {
   let working = compactState(state);
@@ -7619,7 +7652,7 @@ function findLatestReviewState(reviews, trustedLogin) {
   for (let index = reviews.length - 1; index >= 0; index -= 1) {
     const review = reviews[index];
     if (!review || typeof review.body !== "string") continue;
-    if (!isTrustedGitHubAuthor(review.user, trustedLogin)) continue;
+    if (!isTrustedGitHubAuthor(review.user, trustedLogin, review.performed_via_github_app)) continue;
     const state = parseStateMarker(review.body);
     if (state) return state;
   }
@@ -8111,7 +8144,7 @@ async function syncIssueReactions(input) {
 async function preparePrSummaryComment(input) {
   const comments = await input.client.listIssueComments(input.owner, input.repo, input.prNumber);
   const existing = comments.find(
-    (comment) => typeof comment.body === "string" && comment.body.includes(PR_SUMMARY_MARKER) && isTrustedGitHubAuthor(comment.user, input.trustedLogin)
+    (comment) => typeof comment.body === "string" && comment.body.includes(PR_SUMMARY_MARKER) && isTrustedGitHubAuthor(comment.user, input.trustedLogin, comment.performed_via_github_app)
   );
   const body = formatPrSummaryComment({
     status: "in_progress",
@@ -12649,7 +12682,7 @@ function hasExistingReviewDecision(reviews, trustedLogin, headSha) {
     if (String(review.commit_id ?? "") !== headSha) return false;
     const state = String(review.state ?? "").toUpperCase();
     if (state !== "APPROVED" && state !== "CHANGES_REQUESTED") return false;
-    return isTrustedGitHubAuthor(review.user, trustedLogin);
+    return isTrustedGitHubAuthor(review.user, trustedLogin, review.performed_via_github_app);
   });
 }
 async function runReview(options) {
@@ -13465,9 +13498,14 @@ function parsePushHistory(text) {
     return null;
   }
 }
+function isTrustedPushCheckRun(run) {
+  if (!isRecord(run)) return false;
+  return run.name === PUSH_CHECK_NAME && isTrustedHistoryApp(run.app);
+}
 function findPreviousPushState(checkRuns, input) {
   for (let index = checkRuns.length - 1; index >= 0; index -= 1) {
     const run = checkRuns[index];
+    if (!isTrustedPushCheckRun(run)) continue;
     const output = isRecord(run?.output) ? run.output : null;
     if (!output || typeof output.text !== "string") continue;
     const history = parsePushHistory(output.text);
@@ -13482,7 +13520,7 @@ function findPreviousPushState(checkRuns, input) {
 function existingPushRunForCommit(checkRuns, input) {
   let latest = null;
   for (const run of checkRuns) {
-    if (run.name !== PUSH_CHECK_NAME) continue;
+    if (!isTrustedPushCheckRun(run)) continue;
     const externalId = typeof run.external_id === "string" ? run.external_id : "";
     if (input.allowAnyVersion || input.expectedExternalId && externalId === input.expectedExternalId) {
       latest = run;

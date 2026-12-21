@@ -37,6 +37,7 @@ export class PushMockServer {
   readonly owner = 'XiONDiGiTaL';
   readonly repo = 'protocol';
   readonly token = 'test-github-token';
+  app: Record<string, unknown> = { id: 6325744, slug: 'protocol-reviews', name: 'PRØTOCOL Reviews' };
   files = new Map<string, string>();
   compares = new Map<string, MockCompare>();
   commits = new Map<string, MockCommit>();
@@ -170,7 +171,7 @@ export class PushMockServer {
         id: this.nextId,
         ...input,
         html_url: `https://github.com/${this.owner}/${this.repo}/runs/${this.nextId}`,
-        app: { slug: 'protocol' }
+        app: this.app
       };
       const list = this.checkRuns.get(headSha) ?? [];
       list.push(created);

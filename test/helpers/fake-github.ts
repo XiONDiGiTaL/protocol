@@ -74,6 +74,7 @@ interface FakeReview {
   state: string;
   commit_id: string;
   user: Record<string, unknown>;
+  performed_via_github_app?: Record<string, unknown>;
   submitted_at: string;
   html_url: string;
   comments: FakeReviewComment[];
@@ -83,6 +84,7 @@ interface FakeComment {
   id: number;
   body: string;
   user: Record<string, unknown>;
+  performed_via_github_app?: Record<string, unknown>;
   created_at: string;
   html_url: string;
 }
@@ -123,6 +125,7 @@ export class FakeGitHub {
   readonly token = 'test-github-token';
   readonly mainSha: string;
   bot = { login: 'github-actions[bot]', type: 'Bot' };
+  app: Record<string, unknown> = { id: 15368, slug: 'github-actions', name: 'GitHub Actions' };
 
   repoInfo = { default_branch: 'main', private: false };
   refs!: Map<string, string>;
@@ -218,6 +221,7 @@ export class FakeGitHub {
       state,
       commit_id: review.commit_id ?? '',
       user: review.user ?? this.bot,
+      ...(review.performed_via_github_app ? { performed_via_github_app: review.performed_via_github_app } : {}),
       submitted_at: review.submitted_at ?? new Date().toISOString(),
       html_url: review.html_url ?? `https://github.com/${this.owner}/${this.repo}/pull/${prNumber}#pullrequestreview-${this.nextId}`,
       comments: review.comments ?? []
@@ -240,12 +244,18 @@ export class FakeGitHub {
     });
   }
 
-  addIssueComment(issueNumber: number, body: string, user: Record<string, unknown> = this.bot): FakeComment {
+  addIssueComment(
+    issueNumber: number,
+    body: string,
+    user: Record<string, unknown> = this.bot,
+    performedViaGitHubApp?: Record<string, unknown>
+  ): FakeComment {
     this.nextId += 1;
     const comment: FakeComment = {
       id: this.nextId,
       body,
       user,
+      ...(performedViaGitHubApp ? { performed_via_github_app: performedViaGitHubApp } : {}),
       created_at: new Date().toISOString(),
       html_url: `https://github.com/${this.owner}/${this.repo}/issues/${issueNumber}#issuecomment-${this.nextId}`
     };
@@ -602,7 +612,7 @@ export class FakeGitHub {
         if (method === 'POST') {
           if (!this.issues.has(number) && !this.pulls.has(number)) return this.send(res, 404, { message: 'Not Found' });
           const input = (body ?? {}) as Record<string, unknown>;
-          const comment = this.addIssueComment(number, String(input.body ?? ''));
+          const comment = this.addIssueComment(number, String(input.body ?? ''), this.bot, this.app);
           return this.send(res, 201, comment);
         }
       }
@@ -663,6 +673,7 @@ export class FakeGitHub {
             body: review.body,
             state: review.state,
             user: review.user,
+            ...(review.performed_via_github_app ? { performed_via_github_app: review.performed_via_github_app } : {}),
             submitted_at: review.submitted_at,
             commit_id: review.commit_id,
             html_url: review.html_url
@@ -728,7 +739,7 @@ export class FakeGitHub {
         const input = (body ?? {}) as Record<string, unknown>;
         const headSha = String(input.head_sha ?? '');
         this.nextId += 1;
-        const created = { id: this.nextId, ...input, html_url: `https://github.com/${this.owner}/${this.repo}/runs/${this.nextId}`, app: { slug: 'protocol' } };
+        const created = { id: this.nextId, ...input, html_url: `https://github.com/${this.owner}/${this.repo}/runs/${this.nextId}`, app: this.app };
         const list = this.checkRuns.get(headSha) ?? [];
         list.push(created);
         this.checkRuns.set(headSha, list);

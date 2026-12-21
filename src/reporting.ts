@@ -30,18 +30,63 @@ const ISSUE_MARKER = /<!--\s*protocol:issue:v1:([A-Za-z0-9_-]+)\s*-->/g;
 export const INTELLIGENCE_MARKER = '<!-- protocol:intelligence:v1 -->';
 export const PR_SUMMARY_MARKER = '<!-- protocol:pr-summary:v1 -->';
 
-export function isTrustedGitHubAuthor(user: unknown, trustedLogin?: string | null): boolean {
+export const PROTOCOL_REVIEWS_APP_ID = 6325744;
+export const PROTOCOL_REVIEWS_APP_SLUG = 'protocol-reviews';
+export const PROTOCOL_REVIEWS_BOT_LOGIN = 'protocol-reviews[bot]';
+export const LEGACY_ACTIONS_APP_ID = 15368;
+export const LEGACY_ACTIONS_APP_SLUG = 'github-actions';
+export const LEGACY_ACTIONS_BOT_LOGIN = 'github-actions[bot]';
+
+function matchesExpectedApp(
+  app: unknown,
+  expectedId: number,
+  expectedSlug: string,
+  allowMissing: boolean
+): boolean {
+  if (app === undefined || app === null) return allowMissing;
+  if (!isRecord(app)) return false;
+  const id = typeof app.id === 'number' && Number.isInteger(app.id) ? app.id : undefined;
+  const slug = typeof app.slug === 'string' ? app.slug : undefined;
+  if (id === undefined && slug === undefined) return false;
+  if (id !== undefined && id !== expectedId) return false;
+  if (slug !== undefined && slug !== expectedSlug) return false;
+  return true;
+}
+
+export function isTrustedGitHubAuthor(
+  user: unknown,
+  trustedLogin?: string | null,
+  performedViaGitHubApp?: unknown
+): boolean {
   const record = isRecord(user) ? user : {};
   const login = typeof record.login === 'string' ? record.login : '';
   const type = typeof record.type === 'string' ? record.type : '';
   if (!login) return false;
-  // When the token cannot call /user (common for the default GITHUB_TOKEN),
-  // only bot-authored content is trusted. Human authors are matched by exact
-  // login when /user succeeded.
-  return trustedLogin
-    ? login === trustedLogin ||
-        (trustedLogin === 'github-actions[bot]' && type === 'Bot' && login.endsWith('[bot]'))
-    : type === 'Bot' && login.endsWith('[bot]');
+  if (login === PROTOCOL_REVIEWS_BOT_LOGIN) {
+    return (
+      type === 'Bot' &&
+      matchesExpectedApp(performedViaGitHubApp, PROTOCOL_REVIEWS_APP_ID, PROTOCOL_REVIEWS_APP_SLUG, true)
+    );
+  }
+  if (login === LEGACY_ACTIONS_BOT_LOGIN) {
+    return (
+      type === 'Bot' &&
+      matchesExpectedApp(performedViaGitHubApp, LEGACY_ACTIONS_APP_ID, LEGACY_ACTIONS_APP_SLUG, true)
+    );
+  }
+  if (type === 'Bot' || login.endsWith('[bot]')) return false;
+  return Boolean(trustedLogin && login === trustedLogin);
+}
+
+export function isTrustedHistoryApp(app: unknown): boolean {
+  if (!isRecord(app)) return false;
+  const id = typeof app.id === 'number' && Number.isInteger(app.id) ? app.id : undefined;
+  const slug = typeof app.slug === 'string' ? app.slug : undefined;
+  if (id === PROTOCOL_REVIEWS_APP_ID) return slug === undefined || slug === PROTOCOL_REVIEWS_APP_SLUG;
+  if (slug === PROTOCOL_REVIEWS_APP_SLUG) return id === undefined || id === PROTOCOL_REVIEWS_APP_ID;
+  if (id === LEGACY_ACTIONS_APP_ID) return slug === undefined || slug === LEGACY_ACTIONS_APP_SLUG;
+  if (slug === LEGACY_ACTIONS_APP_SLUG) return id === undefined || id === LEGACY_ACTIONS_APP_ID;
+  return false;
 }
 
 export function encodeStateMarker(state: ReviewState): string {
@@ -158,7 +203,7 @@ export function findLatestReviewState(
   for (let index = reviews.length - 1; index >= 0; index -= 1) {
     const review = reviews[index];
     if (!review || typeof review.body !== 'string') continue;
-    if (!isTrustedGitHubAuthor(review.user, trustedLogin)) continue;
+    if (!isTrustedGitHubAuthor(review.user, trustedLogin, review.performed_via_github_app)) continue;
     const state = parseStateMarker(review.body);
     if (state) return state;
   }

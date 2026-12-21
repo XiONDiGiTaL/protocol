@@ -18,6 +18,8 @@ import { CATEGORIES, SEVERITIES, severityRank } from './types.js';
 import type { ProtocolConfig } from './config.js';
 import { isRecord, sanitizeModelText, sha256, shortSha, truncate } from './util.js';
 
+import { isTrustedHistoryApp } from './reporting.js';
+
 export const PUSH_CHECK_NAME = 'PRØTOCOL / Push Analysis';
 export const PUSH_ANALYSIS_VERSION = 'push-analysis-v1';
 const PUSH_MARKER = /<!--\s*protocol:push:v1:([A-Za-z0-9_-]+)\s*-->/g;
@@ -154,12 +156,18 @@ export function parsePushHistory(text: string): PushAnalysisState | null {
   }
 }
 
+export function isTrustedPushCheckRun(run: unknown): boolean {
+  if (!isRecord(run)) return false;
+  return run.name === PUSH_CHECK_NAME && isTrustedHistoryApp(run.app);
+}
+
 export function findPreviousPushState(
   checkRuns: Array<Record<string, unknown>>,
   input: { repository: string; branch: string; analysisVersion: string }
 ): PushAnalysisState | null {
   for (let index = checkRuns.length - 1; index >= 0; index -= 1) {
     const run = checkRuns[index];
+    if (!isTrustedPushCheckRun(run)) continue;
     const output = isRecord(run?.output) ? run.output : null;
     if (!output || typeof output.text !== 'string') continue;
     const history = parsePushHistory(output.text);
@@ -178,7 +186,7 @@ export function existingPushRunForCommit(
 ): Record<string, unknown> | null {
   let latest: Record<string, unknown> | null = null;
   for (const run of checkRuns) {
-    if (run.name !== PUSH_CHECK_NAME) continue;
+    if (!isTrustedPushCheckRun(run)) continue;
     const externalId = typeof run.external_id === 'string' ? run.external_id : '';
     if (input.allowAnyVersion || (input.expectedExternalId && externalId === input.expectedExternalId)) {
       latest = run;

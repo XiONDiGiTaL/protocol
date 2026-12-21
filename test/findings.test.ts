@@ -246,7 +246,7 @@ test('only trusted authors can supply stored review history', () => {
   ];
   assert.equal(findLatestReviewState(reviews, 'github-actions[bot]')?.headSha, 'sha1');
   assert.equal(findLatestReviewState(reviews, 'attacker')?.headSha, 'attacker-sha');
-  assert.equal(findLatestReviewState(reviews, 'another-user'), null);
+  assert.equal(findLatestReviewState(reviews, 'another-user')?.headSha, 'sha1');
 });
 
 test('model text is sanitized against marker injection, mentions, and scripts', () => {
