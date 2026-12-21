@@ -434,7 +434,7 @@ See [docs/PROVIDERS.md](docs/PROVIDERS.md) for free key setup, provider priority
 
 PRØTOCOL can analyze pushes directly and report through the commit check run `PRØTOCOL / Push Analysis`. Push analysis is enabled by default only for `XiONDiGiTaL/EmblemWeave` branch `main`; other repositories must opt in through `push_analysis.repositories`.
 
-Use [`templates/protocol-push.yml`](templates/protocol-push.yml) as the workflow caller. It triggers on `push` to `main`, uses a separate concurrency group (`protocol-push-${{ github.ref }}`), and grants only `contents: read` and `checks: write`. It never checks out or executes the analyzed commit, scripts, builds, dependencies, or tests.
+Use [`templates/protocol.yml`](templates/protocol.yml) for the combined workflow with a `push` job, or [`templates/protocol-push.yml`](templates/protocol-push.yml) for a standalone push caller. The push job triggers on `push` to `main`, uses a separate concurrency group (`protocol-push-${{ github.ref }}`), and grants only `contents: read` and `checks: write`. It never checks out or executes the analyzed commit, scripts, builds, dependencies, or tests.
 
 Configure the `push_analysis` block in `.github/protocol.yml`:
 

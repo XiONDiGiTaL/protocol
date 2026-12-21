@@ -15,10 +15,10 @@ Manual `workflow_dispatch` push analysis is rejected. Pull request triggers are 
 
 ## Workflow installation
 
-Copy [`templates/protocol-push.yml`](../templates/protocol-push.yml) to `.github/workflows/protocol-push.yml`. The template uses:
+Copy [`templates/protocol-push.yml`](../templates/protocol-push.yml) to `.github/workflows/protocol-push.yml`, or use the push job in the combined [`templates/protocol.yml`](../templates/protocol.yml). Both templates use:
 
 - `on.push.branches: [main]` (narrow it to the branches you intend to analyze);
-- a separate concurrency group and job permissions limited to `contents: read` and `checks: write`;
+- a separate `protocol-push-${{ github.ref }}` concurrency group and job permissions limited to `contents: read` and `checks: write`;
 - no `actions/checkout` step and no repository scripts or builds;
 - `mode: push` and optional free-provider AI secrets.
 

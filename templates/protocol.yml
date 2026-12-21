@@ -4,12 +4,13 @@
 # .github/protocol.yml (from .github/protocol.yml in the PRØTOCOL repository
 # or docs/CONFIGURATION.md) into your repository.
 #
-# This workflow uses pull_request and never checks out or executes pull request
-# code. Automatic PR reviews apply to branches in this repository; for fork PRs
-# use a maintainer workflow_dispatch review or see templates/protocol-review-target.yml.
-# The action reads the base commit's configuration and sends only selected
-# source context to inference providers. Never add actions/checkout for the
-# pull request head to this workflow.
+# This workflow uses pull_request, issues.opened, schedule, workflow_dispatch and
+# push. It never checks out or executes repository code. Automatic PR reviews
+# apply to branches in this repository; for fork PRs use a maintainer
+# workflow_dispatch review or see templates/protocol-review-target.yml.
+# The action reads the base commit's configuration for PRs and the pushed
+# commit's configuration for push analysis. Never add actions/checkout to this
+# workflow.
 name: PRØTOCOL
 
 on:
@@ -40,6 +41,10 @@ on:
         default: false
 
 permissions: {}
+
+concurrency:
+  group: protocol-${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
+  cancel-in-progress: false
 
 jobs:
   review:
@@ -121,6 +126,9 @@ jobs:
   push:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
+    concurrency:
+      group: protocol-push-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: read
       checks: write
