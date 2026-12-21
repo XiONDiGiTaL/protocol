@@ -434,7 +434,7 @@ See [docs/PROVIDERS.md](docs/PROVIDERS.md) for free key setup, provider priority
 
 PRØTOCOL can analyze pushes directly and report through the commit check run `PRØTOCOL / Push Analysis`. Push analysis is enabled by default only for `XiONDiGiTaL/EmblemWeave` branch `main`; other repositories must opt in through `push_analysis.repositories`.
 
-Use [`templates/protocol-push.yml`](../templates/protocol-push.yml) as the workflow caller. It triggers on `push` to `main`, uses a separate concurrency group (`protocol-push-${{ github.ref }}`), and grants only `contents: read` and `checks: write`. It never checks out or executes the analyzed commit, scripts, builds, dependencies, or tests.
+Use [`templates/protocol-push.yml`](templates/protocol-push.yml) as the workflow caller. It triggers on `push` to `main`, uses a separate concurrency group (`protocol-push-${{ github.ref }}`), and grants only `contents: read` and `checks: write`. It never checks out or executes the analyzed commit, scripts, builds, dependencies, or tests.
 
 Configure the `push_analysis` block in `.github/protocol.yml`:
 
@@ -457,7 +457,7 @@ push_analysis:
 
 Push analysis reuses secret scanning, unsafe-pattern scanning, Semgrep, OSV dependency checks, finding fingerprints, reconciliation, and the free-only AI provider manager. It analyzes the complete push range (multi-commit, merges, initial pushes, force pushes, empty ranges, deletions, renames, binary files, 300-file compare pages, and limits) and reports `success`, `failure`, or `neutral` (incomplete or advisory-only). History and recurring/resolved/regression tracking are stored in a compressed marker inside the check run output keyed by repository, branch, commit SHA, and analysis version. Duplicate checks are suppressed; forced, version, or configured reanalysis updates the existing check run in place.
 
-See [`docs/PUSH_ANALYSIS.md`](PUSH_ANALYSIS.md) for the full contract, configuration validation, history model, and security details. AI findings are advisory and unconfirmed, and no commit comments are created.
+See [`docs/PUSH_ANALYSIS.md`](docs/PUSH_ANALYSIS.md) for the full contract, configuration validation, history model, and security details. AI findings are advisory and unconfirmed, and no commit comments are created.
 
 ## Security
 
@@ -543,8 +543,8 @@ Use clear, focused commit messages and the repository's identity conventions. Do
 │   └── action.cjs                    # Bundled action entry point
 ├── docs/
 │   ├── CONFIGURATION.md              # Full configuration reference
-│   ├── IMPLEMENTATION_PLAN.md        # Research, plan, and acceptance status
 │   ├── PROVIDERS.md                  # AI provider and free-model policy
+│   ├── PUSH_ANALYSIS.md              # Native push analysis mode
 │   ├── RELEASE_NOTES_v1.0.0.md       # v1.0.0 release notes
 │   └── WORKFLOWS.md                  # Installation and GitHub event policy
 ├── scripts/
@@ -631,7 +631,7 @@ Copyright 2026 XiØN.
 - GitHub: [https://github.com/XiONDiGiTaL](https://github.com/XiONDiGiTaL)
 - Project: [https://github.com/XiONDiGiTaL/protocol](https://github.com/XiONDiGiTaL/protocol)
 
-PRØTOCOL is an independent implementation. It does not include or derive source code from OpenRabbit or other automated review projects; see [NOTICE](NOTICE) and [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for research notes and third-party dependency licenses.
+PRØTOCOL is an independent implementation. It does not include or derive source code from OpenRabbit or other automated review projects; see [NOTICE](NOTICE) for third-party dependency licenses.
 
 ---
 

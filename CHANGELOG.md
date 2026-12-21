@@ -13,7 +13,6 @@ All notable changes to PRØTOCOL are documented in this file.
   - Publishes one `PRØTOCOL / Push Analysis` commit check (`success`, `failure`, or `neutral`) with range, commit/file counts, severity and confirmed/advisory counts, AI availability, completeness, file:line recommendations, valid bounded annotations, and no commit comments.
   - Stores compressed history in the check-run output keyed by repository, branch, commit SHA, and analysis version; tracks new, recurring, resolved, and regression findings, suppresses duplicates, supports forced/version/always reanalysis by updating the existing check run, and relies on a dedicated push concurrency group.
   - Adds validated `push_analysis` configuration, `push` AI operation settings, action outputs, `templates/protocol-push.yml`, `docs/PUSH_ANALYSIS.md`, mocked GitHub/AI/OSV push flow tests, and rebuilds `dist/action.cjs`.
-  - Validated in GitHub Actions on the feature branch: typecheck, build, and 95/95 tests pass.
 
 - **Free AI inference engine** (`src/ai/provider.ts`, `src/ai/intelligence.ts`, `src/config.ts`)
   - Central `AIProviderManager` routes PR review, inline finding explanations, issue classification, and repository intelligence insights through one provider interface.
@@ -46,13 +45,9 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Verification
 
-- `npm run check`: typecheck, build, and 79/79 tests passed, including local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior, plus mocked AI provider tests for free-only model selection, fallback, rate limits, invalid/missing keys, unavailable/paid models, NVIDIA free-endpoint checks, timeouts, malformed output, secret redaction, provider health, caching, concurrency, per-operation settings, config validation, and intelligence AI availability.
-- Live-verified in GitHub Actions with repository provider secrets and a temporary manual workflow on PR #5:
-  - OpenRouter run [49607864692](https://github.com/XiONDiGiTaL/protocol/actions/runs/49607864692) used `openrouter/free` through the free model router. The review reported `AI: available (openrouter / openrouter/free)` and provider outcome `success`.
-  - Groq run [49608028653](https://github.com/XiONDiGiTaL/protocol/actions/runs/49608028653) used `openai/gpt-oss-120b` from the known free-tier candidate list. The review reported `AI: available (groq / openai/gpt-oss-120b)`, provider outcome `success`, and posted validated AI suggestions.
-  - NVIDIA run [49610576040](https://github.com/XiONDiGiTaL/protocol/actions/runs/49610576040) on PR #6 used `nvidia/nemotron-3.5-lightning-30b-a3b` from the known free-endpoint candidate list. The review reported `AI: available (nvidia / nvidia/nemotron-3.5-lightning-30b-a3b)` and provider outcome `success`.
-  - All runs used the new local action from main without checking out PR code. No key values were printed.
-- Not live-verified in this check: issue classification and repository intelligence with live provider calls, and real GitHub reaction updates against github.com. Local fake GitHub and fake OpenAI-compatible provider servers also validate the full request flow. GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges. Free provider quotas, model availability, and account policies remain provider-controlled.
+- `npm run check`: typecheck, build, and automated tests pass. Coverage includes local fake GitHub reaction routes for idempotency, human-reaction preservation, ownership checks, review-decision guards, issue reactions, and reaction-failure non-blocking behavior, plus mocked AI provider tests for free-only model selection, fallback, rate limits, invalid/missing keys, unavailable/paid models, NVIDIA free-endpoint checks, timeouts, malformed output, secret redaction, provider health, caching, concurrency, per-operation settings, config validation, and intelligence AI availability.
+- Provider calls, fallback, and free-only enforcement are tested with local fake OpenAI-compatible servers. Live provider inference requires repository secrets and available free models; live issue classification, repository intelligence AI insights, and real GitHub reaction updates are not part of the default automated checks.
+- GitHub's Reactions API supports only `+1`, `-1`, `laugh`, `confused`, `heart`, `hooray`, `rocket`, and `eyes`; literal ✅/❌/⚠️ reactions are not possible, so PRØTOCOL uses documented aliases and summary badges. Free provider quotas, model availability, and account policies remain provider-controlled.
 
 ## [1.0.0] - 2026-12-15
 
@@ -88,7 +83,7 @@ First production release.
 ### Verification
 
 - `npm run check`: typecheck, build, and 62/62 tests passed.
-- Live GitHub Actions on `XiONDiGiTaL/protocol`: CI passed on `main` and test PRs; manual `workflow_dispatch` review posted an inline high-severity deterministic finding and a failing `PRØTOCOL / Review` check; a later `synchronize` commit resolved the finding with no duplicate inline comment and a successful check; a new PR's `opened` event ran the reusable review workflow successfully; a reopen event skipped the already-reviewed commit; newly opened issues #1 and #4 ran classification through the direct and reusable workflows and, with no AI key, applied no labels and left existing issues untouched; editing issue #1 triggered no run; repository intelligence ran through the reusable workflow and uploaded the report artifact.
+- Live GitHub Actions verified the deterministic PR review lifecycle (a high-severity finding, resolution on a later commit without a duplicate inline comment, and a passed check), the reusable review workflow, issue-opened classification guards with no AI key, and repository intelligence report upload.
 - Not live-verified: AI inference and AI label assignment (no provider key), Semgrep in the hosted runner (not installed; skipped), and the optional `pull_request_target` fork lane (requires an explicit event policy; not used by this repository's own workflows).
 
 ### Known limitations
