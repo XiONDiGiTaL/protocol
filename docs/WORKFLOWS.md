@@ -20,6 +20,92 @@ These templates:
 
 Eligibility is based only on the pull request's destination (base repository). Hidden branch checks, head-repository guards, author allowlists, and contributor-association filters are intentionally not used. Draft pull requests are inspected and reported, but they are never approved. A new head commit triggers a fresh evaluation; stale in-flight analyses skip publication after revalidating the head SHA.
 
+## GitHub App identity (PRØTOCOL[bot])
+
+PRØTOCOL can authenticate as its own GitHub App instead of the workflow's default `GITHUB_TOKEN`. GitHub Actions remains the execution environment. The App only provides a short-lived installation token for GitHub API calls, so reviews, review comments, issue comments, labels, reactions, and check runs appear under the App's bot account (intended: `PRØTOCOL[bot]`) instead of `github-actions[bot]`.
+
+The App is optional for existing installations. If `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY` are both configured, workflows mint an installation token with the official `actions/create-github-app-token` action. If either secret is missing, token creation is skipped and the action uses `github.token`, preserving existing behavior. No webhooks, callback URLs, OAuth user tokens, or permanent personal access tokens are required. PRØTOCOL never commits code, so Git commit author metadata is unchanged; only GitHub API attribution changes.
+
+### App permissions
+
+Grant only these repository permissions when registering the App:
+
+| Permission | Access | Why PRØTOCOL needs it |
+| --- | --- | --- |
+| Metadata | Read-only | Required for repository identity and basic API calls. GitHub grants this automatically. |
+| Contents | Read-only | Reads `.github/protocol.yml`, commit/compare data, changed files, trees, and PR head content through the API. No write access is needed. |
+| Pull requests | Read and write | Creates reviews and inline review comments, and reads pull request metadata. |
+| Issues | Read and write | Creates/updates PR summary comments and classification comments, applies labels, and manages reactions. GitHub handles pull request comments and reactions through the issues API. |
+| Checks | Read and write | Creates PR review and push analysis check runs and reads existing check runs. |
+
+Do not grant commit statuses (PRØTOCOL uses check runs, not commit statuses), contents write, administration, organization management, workflows, actions, or unrelated permissions. All other permissions should remain "No access".
+
+### Create and install the App (App owner)
+
+1. In GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**. Use the name `PRØTOCOL`, description "An automated pull request review and repository quality assurance bot.", homepage `https://github.com/XiONDiGiTaL/protocol`, webhook **inactive**, and installation scope **Only on this account** (private/unlisted). Select only the permissions in the table above; leave webhook events empty.
+2. Create the App. On the App settings page under **Display information**, upload the square blue Ø mark from [`assets/protocol-mark.png`](../assets/protocol-mark.png) as the App logo (GitHub accepts PNG, JPG, or GIF under 1 MB; 200×200 is recommended).
+3. Record the numeric **App ID** from the App's general settings.
+4. Install the App only on the repositories that need it (initially `XiONDiGiTaL/protocol`; add another repository only when that repository opts in, such as a repository using push analysis). Do not select all repositories.
+5. Under **Private keys**, generate a private key and download the PEM file. Treat it as a password. Store it directly in GitHub Actions secrets and delete local copies when finished.
+6. Add repository or organization secrets under **Settings → Secrets and variables → Actions**:
+   - `PROTOCOL_APP_ID`: the numeric App ID.
+   - `PROTOCOL_APP_PRIVATE_KEY`: the full PEM private key, including the `-----BEGIN ... PRIVATE KEY-----` and `-----END ... PRIVATE KEY-----` lines.
+
+Never commit the private key, App client secret, installation tokens, or authentication files. The private key is passed only to the pinned `actions/create-github-app-token` step in each job; it is not passed to the PRØTOCOL action or to AI providers.
+
+### Configure callers and secrets
+
+- `.github/workflows/review.yml`, `.github/workflows/issues.yml`, and `.github/workflows/intelligence.yml` declare `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY` as optional reusable-workflow secrets.
+- The repository's own caller workflows use `secrets: inherit`, so repository secrets are forwarded automatically.
+- Separate reusable callers (`templates/protocol-review.yml`, `templates/protocol-issues.yml`, and `templates/protocol-intelligence.yml`) also use `secrets: inherit`. If you replace `secrets: inherit` with an explicit mapping, map both App secrets as well as the AI provider secrets you use.
+- The single-workflow template (`templates/protocol.yml`) and standalone push template (`templates/protocol-push.yml`) read repository secrets directly.
+
+If the App secrets are configured at organization level, confirm that the repository can access them and that the App is installed on that repository.
+
+### Authentication flow
+
+1. Each job sets `PROTOCOL_APP_CONFIGURED` from whether both App secrets are non-empty. Secrets cannot be referenced directly in GitHub Actions `if` conditions, so only this boolean is placed in job-level `env`; the private key stays inside the token step's inputs.
+2. When configured, `actions/create-github-app-token` (pinned to v3.5.0) signs a short-lived App JWT with `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY`, exchanges it for an installation access token scoped to the current repository, and requests only the permissions needed by that job:
+
+| Job | Installation token permissions |
+| --- | --- |
+| Review | `metadata: read`, `contents: read`, `pull-requests: write`, `issues: write`, `checks: write` |
+| Issues | `metadata: read`, `contents: read`, `issues: write` |
+| Intelligence | `metadata: read`, `contents: read`, `pull-requests: read`, `issues: write` |
+| Push | `metadata: read`, `contents: read`, `checks: write` |
+
+3. The action receives the installation token through the `github_token` input: `${{ steps.protocol-app.outputs.token || github.token }}`. If token creation was skipped, the expression falls back to `github.token`.
+4. The token action masks the installation token and revokes it in its post step when the job ends. Installation tokens expire after one hour.
+5. The action uses the token only for GitHub API calls. It never sends the token to AI providers, passes the application token to Semgrep, or exposes the private key to the action process. Workflows still never check out or execute pull request code.
+
+The `permissions:` blocks in workflow jobs remain required: they constrain `github.token` for the fallback path and keep repository actions least-privilege. The App installation token is separately constrained by the `permission-*` inputs above and by the App's own granted permissions.
+
+### Verify App attribution
+
+After adding the secrets, run a manual review or open a controlled test pull request. In the run log, confirm that **Create PRØTOCOL GitHub App token** ran rather than being skipped. Then confirm that the review, summary comment, reactions, and check run are authored by the App's bot account (for example `PRØTOCOL[bot]`) instead of `github-actions[bot]`.
+
+PRØTOCOL does not create commits. Changing the API token does not change Git commit author or committer metadata; no commit-authorship setting is needed for the current feature set.
+
+### Troubleshooting
+
+| Symptom | Likely cause | Fix |
+| --- | --- | --- |
+| **Create PRØTOCOL GitHub App token** is skipped and items still appear as `github-actions[bot]` | One or both App secrets are missing at repository/organization level, the secret name is misspelled, or an explicit reusable-workflow caller does not forward them | Add or correct `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY`; keep `secrets: inherit` or map both secrets explicitly. |
+| Token step fails with `Bad credentials`, `A JSON web token could not be parsed`, or a PEM error | Private key is truncated, has literal `\n` text, includes the wrong key, or does not match `PROTOCOL_APP_ID` | Regenerate the private key in the App settings, replace the `PROTOCOL_APP_PRIVATE_KEY` secret with the complete PEM, and confirm the numeric App ID. |
+| API calls fail with HTTP 403 `Resource not accessible by integration` | App is not installed on this repository, the installation does not include it, the App lacks a permission, or an installation permission update has not been approved | Check **Settings → Applications → Installed GitHub Apps → PRØTOCOL → Configure** and confirm the repository is selected and all required permissions are granted. Approve pending permission updates after changing the App. |
+| Token creation succeeds but some operations fail with 403 | Token was downscoped too narrowly for that job, or a workflow copy requests a permission the installation does not have | Use the workflow/template from this repository; confirm the App has all permissions in the table above. The token step fails closed rather than silently widening scope. |
+| App token has access to only the current repository | `actions/create-github-app-token` scopes the token to the current repository by default | This is intentional. Install the App only on repositories that need it. For pull requests from forks, inaccessible fork head content is reconstructed from the diff or reported as blocked; the App installation is not expanded automatically. |
+| Review/check history markers are not recognized after switching identities | History markers are trusted only from the authenticated identity or a bot account ending in `[bot]` | Confirm the workflow uses the App token and the App's bot user has type `Bot`. Existing bot-authored history remains readable after switching from `github-actions[bot]`. |
+| Job fails because installation token expired | Very long manual or scheduled job exceeded the one-hour installation token lifetime | Keep analysis within configured bounds; a fresh job mints a fresh token. |
+
+### Credential hygiene
+
+- Store `PROTOCOL_APP_PRIVATE_KEY` only in GitHub Actions secrets (or an organization secret restricted to selected repositories). Never commit it or paste it into workflow YAML, `.github/protocol.yml`, issues, or pull requests.
+- Pass the private key only to `actions/create-github-app-token`, never to `run` steps, build scripts, or the PRØTOCOL action.
+- Rotate by generating a new private key in the App settings, updating `PROTOCOL_APP_PRIVATE_KEY`, confirming a successful run, then deleting the old key. Delete any downloaded PEM file after adding the secret.
+- Prefer installing the App on selected repositories only. Do not grant organization management, administration, workflows, or contents write permissions.
+- If a key leaks, delete it from the App immediately, replace the secret, and review recent App activity.
+
 ## GitHub Actions policy requirement for `pull_request_target`
 
 > **GitHub platform change:** Starting December 2, 2026, GitHub blocks `pull_request_target` by default in all public repositories. Runs fail before any job starts with a `startup_failure` and no logs unless an applicable Actions event policy explicitly allows the event. See GitHub's changelog: <https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/>.
@@ -112,22 +198,26 @@ Draft pull requests use the same analysis and reporting but are marked as drafts
 
 The workflow templates pass optional free-provider secrets to the action through environment variables: `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, and `PROTOCOL_AI_API_KEY`, plus an optional `AI_API_KEY` input for the first provider. Add them as repository or organization secrets. PRØTOCOL never commits keys, never sends the GitHub token to AI providers, and uses free-only provider selection. Free quotas and model availability are controlled by the providers. Pull request code never receives these secrets; only the trusted pinned action process reads them for approved AI calls. See [PROVIDERS.md](PROVIDERS.md) for key setup, provider priority, free-model rules, and failure behavior.
 
+GitHub App secrets (`PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY`) are separate from AI provider secrets. The private key is used only by the token step, never by the AI provider manager.
+
 ## Permissions
 
-| Job | Permissions |
-| --- | --- |
-| Review | `contents: read`, `pull-requests: write`, `issues: write`, `checks: write` |
-| Issues | `contents: read`, `issues: write` |
-| Intelligence | `contents: read`, `pull-requests: read`, `issues: write` (remove `issues: write` when `publish_report: false`) |
-| Push | `contents: read`, `checks: write` |
+The templates grant two separate least-privilege layers: workflow job permissions for `github.token` (used for the fallback path and workflow metadata), and optionally the GitHub App installation token permissions requested by the token step.
 
-`issues: write` lets the review job create or update its persistent PR summary comment and manage PRØTOCOL's own reactions on that comment and on newly opened issues. `checks: write` also allows reading existing check runs, which PRØTOCOL uses for the review summary. The token never gets `contents: write`, so the action cannot push code. Removing `issues: write` from the review job disables summary comments and PR reactions, but reaction failures are non-blocking.
+| Job | `github.token` permissions | App installation token permissions (when configured) |
+| --- | --- | --- |
+| Review | `contents: read`, `pull-requests: write`, `issues: write`, `checks: write` | `metadata: read`, `contents: read`, `pull-requests: write`, `issues: write`, `checks: write` |
+| Issues | `contents: read`, `issues: write` | `metadata: read`, `contents: read`, `issues: write` |
+| Intelligence | `contents: read`, `pull-requests: read`, `issues: write` (remove `issues: write` when `publish_report: false`) | `metadata: read`, `contents: read`, `pull-requests: read`, `issues: write` |
+| Push | `contents: read`, `checks: write` | `metadata: read`, `contents: read`, `checks: write` |
+
+`issues: write` lets the review job create or update its persistent PR summary comment and manage PRØTOCOL's own reactions on that comment and on newly opened issues. `checks: write` also allows reading existing check runs, which PRØTOCOL uses for the review summary. Neither token receives `contents: write`, so the action cannot push code. Removing `issues: write` from the review job disables summary comments and PR reactions, but reaction failures are non-blocking. Commit statuses, administration, organization, and workflow permissions are not requested.
 
 ## Action references
 
 - `XiONDiGiTaL/protocol@v1` follows the latest 1.x release. Pin a full commit SHA instead if your organization requires immutable action pins.
 - Reusable workflows are referenced as `XiONDiGiTaL/protocol/.github/workflows/<name>.yml@v1`.
-- Third-party Actions in this repository's workflows and templates (`actions/checkout`, `actions/setup-node`, and `actions/upload-artifact`) are pinned to immutable commit SHAs.
+- Third-party Actions in this repository's workflows and templates (`actions/checkout`, `actions/setup-node`, `actions/upload-artifact`, and `actions/create-github-app-token`) are pinned to immutable commit SHAs. `actions/create-github-app-token` is pinned to `acaece7d8da19e4b5d04e168913c70a76932682e` (v3.5.0).
 - The action targets the `node24` runtime; GitHub-hosted `ubuntu-latest` runners provide it.
 
 ## Push analysis workflow
@@ -166,7 +256,7 @@ jobs:
 Key properties:
 
 - Automatic runs are scoped by `push_analysis.repositories` (default `XiONDiGiTaL/EmblemWeave`) and `push_analysis.branches` (default `main`). Tag pushes, branch deletions, non-branch refs, and manual `workflow_dispatch` push requests are skipped.
-- The push job has only `contents: read` and `checks: write`; it cannot push code, comment on commits, or modify pull requests/issues.
+- The push job has only `contents: read` and `checks: write`; it cannot push code, comment on commits, or modify pull requests/issues. When the GitHub App identity is configured, the push token is further limited to `metadata: read`, `contents: read`, and `checks: write`.
 - There is no `actions/checkout` step. The action reads commits, diffs, contents, and check runs through the GitHub API and writes one check run named `PRØTOCOL / Push Analysis`.
 - A dedicated `protocol-push-${{ github.ref }}` concurrency group serializes pushes on the same ref without cancelling in-progress analysis; duplicate check runs are suppressed by external ID and in-place PATCH updates.
 - Push analysis does not use `pull_request_target`; it is triggered by pushes to the canonical repository.

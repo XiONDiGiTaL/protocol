@@ -6,6 +6,12 @@ All notable changes to PRØTOCOL are documented in this file.
 
 ### Added
 
+- **GitHub App identity support** (`action.yml`, `.github/workflows/review.yml`, `.github/workflows/issues.yml`, `.github/workflows/intelligence.yml`, `templates/protocol.yml`, `templates/protocol-push.yml`, `test/workflows.test.ts`)
+  - Workflows and templates can mint short-lived, repository-scoped PRØTOCOL GitHub App installation tokens with `actions/create-github-app-token` when `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY` repository secrets exist. The App token is used for PR reviews, comments, reactions, labels, issue comments, and check runs, so attribution appears under the App's bot identity instead of `github-actions[bot]`.
+  - Each job requests only its required App permissions: metadata read; contents read; pull-requests write or read; issues write; checks write. Commit statuses, administration, organization, workflow, and contents write permissions are not requested.
+  - Existing installations remain compatible: missing App secrets skip token minting and fall back to `github.token`. Private keys stay in Actions secrets and are passed only to the official pinned token action; the PRØTOCOL action receives only the short-lived installation token. No action source or Git commit-author behavior changes.
+  - Updated README, docs/WORKFLOWS.md, SECURITY.md, and workflow YAML tests with GitHub App setup, permission rationale, authentication flow, troubleshooting, and credential-security guidance.
+
 - **Universal pull request eligibility and hardened fork review** (`src/pull.ts`, `src/action.ts`, `src/review.ts`, `src/context.ts`, `src/reporting.ts`, `src/types.ts`, `src/findings.ts`, `src/github.ts`)
   - Eligibility is based only on the fetched pull request's base repository and owner. Internal branches, personal and organization forks, first-time contributors, contributors without write access, external head repositories, drafts, reopened pull requests, updated commits, force pushes, and deleted or inaccessible forks all use the same review pipeline. Head repository metadata never restricts eligibility and may be `null`.
   - Validates the pull request event envelope (action, PR number, base/head SHAs, optional repository/base identity) before API calls or writes, and validates the fetched API snapshot against the target repository before analysis. Review configuration is loaded from the validated base commit.
@@ -67,7 +73,7 @@ First production release.
 
 - **Pull request intelligence** (`src/review.ts`)
   - Reviews `opened`, `reopened`, `synchronize`, and `ready_for_review` events, plus manual `workflow_dispatch` reviews.
-  - Retrieves relevant base-branch context within a character and file budget: changed files, manifests, nearby source and tests, documentation, CI workflows, linked issues, and prior review findings.
+  - Retrieves relevant base-branch context within a character and file budget: changed files, manifests, nearby source and tests, documentation, CI workflows, linked issues, commits, and prior review findings.
   - Deterministic analysis: secret scanning, unsafe pattern scanning, Semgrep (when available), OSV dependency queries for changed manifests, and reading existing PR check runs. No untrusted pull request code is executed.
   - Optional OpenAI-compatible AI review with strict JSON validation, provider fallback, retries, timeouts, free-model selection, and explicit paid-model blocking by default.
   - GitHub inline comments, review summary with observed code evidence, check run, and configurable policies (`comment`, `approve_when_clean`, `request_changes`, `fail_check_on`).
