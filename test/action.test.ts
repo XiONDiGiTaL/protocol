@@ -142,39 +142,68 @@ test('unsafe config paths, missing tokens, and invalid pull request numbers are 
 
 test('all supported pull_request actions route to review and unsupported actions skip', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-pr-routing-'));
+  const actions = ['opened', 'reopened', 'synchronize', 'ready_for_review'] as const;
   const ghServer = await startFakeGitHub((gh) => {
-    gh.seedDefaultConfig('general:\n  enabled: false\n');
+    gh.seedDefaultConfig('pull_requests:\n  ai:\n    enabled: false\nreactions:\n  enabled: false\n');
+    actions.forEach((_, index) => {
+      const number = index + 1;
+      const headSha = `head-${index}`;
+      gh.setContent(headSha, 'src/safe.ts', 'export const answer = 42;\n');
+      gh.addPull({
+        number,
+        title: `Safe change ${number}`,
+        body: 'A small safe change.',
+        baseSha: gh.mainSha,
+        headSha,
+        files: [
+          {
+            filename: 'src/safe.ts',
+            status: 'added',
+            additions: 1,
+            patch: '@@ -0,0 +1,1 @@\n+export const answer = 42;'
+          }
+        ]
+      });
+    });
   });
   try {
-    for (const action of ['opened', 'reopened', 'synchronize', 'ready_for_review']) {
+    for (const [index, action] of actions.entries()) {
+      const number = index + 1;
+      const headSha = `head-${index}`;
       const result = await runAction({
         env: envFor(ghServer.gh, stateDir),
         eventName: 'pull_request',
         eventPayload: {
           action,
-          number: 1,
+          number,
           pull_request: {
-            number: 1,
+            number,
             base: { sha: ghServer.gh.mainSha },
-            head: { sha: 'head-sha', repo: { full_name: `${ghServer.gh.owner}/${ghServer.gh.repo}` } }
+            head: { sha: headSha, repo: { full_name: `${ghServer.gh.owner}/${ghServer.gh.repo}` } }
           }
-        }
+        },
+        semgrepRunner: noSemgrep,
+        sleepFn: async () => {},
+        logger: new Logger({ level: 'silent' })
       });
-      assert.equal(result.mode, 'skip');
-      assert.match(result.reason ?? '', /disabled in configuration/);
+      assert.equal(result.mode, 'review');
+      assert.equal(result.skipped, false);
+      assert.equal(result.review?.checkConclusion, 'success');
+      assert.equal(ghServer.gh.reviews.get(number)?.length, 1);
     }
+    const writesBeforeClosed = ghServer.gh.requestLog.filter((request) => request.method !== 'GET').length;
     const closed = await runAction({
       env: envFor(ghServer.gh, stateDir),
       eventName: 'pull_request',
       eventPayload: {
         action: 'closed',
         number: 1,
-        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-sha' } }
+        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-0' } }
       }
     });
     assert.equal(closed.skipped, true);
     assert.match(closed.reason ?? '', /not supported/);
-    assert.ok(ghServer.gh.requestLog.every((request) => request.method === 'GET'));
+    assert.equal(ghServer.gh.requestLog.filter((request) => request.method !== 'GET').length, writesBeforeClosed);
   } finally {
     await ghServer.close();
     await rm(stateDir, { recursive: true, force: true });
