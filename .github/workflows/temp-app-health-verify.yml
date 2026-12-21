@@ -61,9 +61,39 @@ jobs:
             "].join('\\n');"
           ];
           s = s.slice(0, start) + lines.join('\n') + s.slice(end + endMarker.length);
-          s = s.replaceAll('`const supportedPullActions', '`  const supportedPullActions');
-          s = s.replaceAll('`if (dispatchInput.trim().toLowerCase()', '`    if (dispatchInput.trim().toLowerCase()');
-          s = s.replaceAll('\n  } else if (dispatchInput.trim().toLowerCase()', '\n    } else if (dispatchInput.trim().toLowerCase()');
+          const overrideCall = (label, body) => {
+            const li = s.indexOf(label);
+            if (li < 0) throw new Error('missing label ' + label);
+            const callStart = s.lastIndexOf('replaceLiteral(', li);
+            const callEnd = s.indexOf(');', li);
+            if (callStart < 0 || callEnd < 0) throw new Error('missing call ' + label);
+            s = s.slice(0, callStart) + body.join('\n') + s.slice(callEnd + 2);
+          };
+          overrideCall("'action.ts planning'", [
+            "replaceLiteral(",
+            "  'src/action.ts',",
+            "  `if (requestedMode === 'review') {`,",
+            "  `if (requestedMode === 'app-health') {",
+            "    if (eventName !== 'workflow_dispatch') {",
+            "      planned = 'skip';",
+            "      skipReason = 'App health check runs only on workflow_dispatch.';",
+            "    } else {",
+            "      planned = 'app-health';",
+            "    }",
+            "  } else if (requestedMode === 'review') {`,",
+            "  'action.ts planning'",
+            ");"
+          ]);
+          overrideCall("'action.ts dispatch mode'", [
+            "replaceLiteral(",
+            "  'src/action.ts',",
+            "  `if (dispatchInput.trim().toLowerCase() === 'push') {`,",
+            "  `if (dispatchInput.trim().toLowerCase() === 'app-health') {",
+            "      planned = 'app-health';",
+            "    } else if (dispatchInput.trim().toLowerCase() === 'push') {`,",
+            "  'action.ts dispatch mode'",
+            ");"
+          ]);
           fs.writeFileSync(p, s, 'utf8');
           NODE
 
