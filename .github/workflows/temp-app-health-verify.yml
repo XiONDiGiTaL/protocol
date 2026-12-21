@@ -61,6 +61,9 @@ jobs:
             "].join('\\n');"
           ];
           s = s.slice(0, start) + lines.join('\n') + s.slice(end + endMarker.length);
+          s = s.replaceAll('`const supportedPullActions', '`  const supportedPullActions');
+          s = s.replaceAll('`if (dispatchInput.trim().toLowerCase()', '`    if (dispatchInput.trim().toLowerCase()');
+          s = s.replaceAll('\n  } else if (dispatchInput.trim().toLowerCase()', '\n    } else if (dispatchInput.trim().toLowerCase()');
           fs.writeFileSync(p, s, 'utf8');
           NODE
 
