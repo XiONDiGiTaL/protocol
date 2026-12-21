@@ -25,6 +25,45 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Repair temporary patch script
+        run: |
+          node <<'NODE'
+          const fs = require('fs');
+          const p = 'scripts/temp-apply-app-health.mjs';
+          let s = fs.readFileSync(p, 'utf8');
+          const startMarker = 'const healthBlock = [';
+          const endMarker = "].join('\\n');";
+          const start = s.indexOf(startMarker);
+          const end = s.indexOf(endMarker, start);
+          if (start < 0 || end < 0) throw new Error('healthBlock not found');
+          const lines = [
+            "const healthBlock = [",
+            "  `  if (planned === 'app-health') {`,",
+            "  `    const health = await runAppHealth({\`,",
+            "  `      client,`,",
+            "  `      owner: repository.owner,`,",
+            "  `      repo: repository.repo,`,",
+            "  `      env,`,",
+            "  `      logger`,",
+            "  `    });`,",
+            "  `    appendSummary(summaryPath, health.markdown);`,",
+            "  `    writeGitHubOutput(outputsPath, 'app_health_status', health.healthy ? 'healthy' : 'unhealthy');`,",
+            "  `    writeGitHubOutput(outputsPath, 'app_token_created', String(health.token.created));`,",
+            "  `    writeGitHubOutput(outputsPath, 'app_installation_verified', String(health.installation.ok));`,",
+            "  `    writeGitHubOutput(outputsPath, 'app_permissions_verified', String(health.permissions.ok));`,",
+            "  `    writeGitHubOutput(outputsPath, 'app_bot_attribution', health.attribution.actualBotLogin);`,",
+            "  `    if (!health.healthy) {`,",
+            "  `      throw new Error('PRØTOCOL App health check failed for ' + repository.owner + '/' + repository.repo + ': ' + health.failureReasons.join(' '));`,",
+            "  `    }`,",
+            "  `    return { ok: true, mode: 'app-health', skipped: false, appHealth: health };`,",
+            "  `  }`,",
+            "  ``",
+            "].join('\\n');"
+          ];
+          s = s.slice(0, start) + lines.join('\n') + s.slice(end + endMarker.length);
+          fs.writeFileSync(p, s, 'utf8');
+          NODE
+
       - name: Check temporary patch script syntax
         run: node --check scripts/temp-apply-app-health.mjs
 
