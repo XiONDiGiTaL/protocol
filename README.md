@@ -41,6 +41,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - [Features](#features)
 - [Architecture](#architecture)
 - [Installation](#installation)
+- [GitHub App](#github-app)
 - [Configuration](#configuration)
 - [AI providers](#ai-providers)
 - [Security](#security)
@@ -271,6 +272,23 @@ Semgrep is optional and is not installed by the templates. Add an installation s
 ```
 
 Or set the `PROTOCOL_SEMGREP_BIN` environment variable to the executable path. If Semgrep is unavailable, its analysis status is `skipped` and the other deterministic checks still run.
+
+## GitHub App
+
+PRØTOCOL can authenticate as its own GitHub App named **PRØTOCOL Reviews** instead of the workflow's default `GITHUB_TOKEN`. GitHub Actions remains the execution environment.
+
+When repository secrets `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY` are set, workflows mint a short-lived installation token with the pinned `actions/create-github-app-token` action. Reviews, review comments, issue comments, labels, reactions, and check runs then appear under the bot handle `protocol-reviews[bot]` instead of `github-actions[bot]`.
+
+If either secret is missing, token creation is skipped and PRØTOCOL falls back to `github.token`. Existing installations stay compatible.
+
+- **App name:** `PRØTOCOL Reviews`
+- **Bot handle:** `protocol-reviews[bot]`
+- **Repository permissions:** Metadata read, Contents read, Pull requests write, Issues write, Checks write
+- **Required secrets:** `PROTOCOL_APP_ID`, `PROTOCOL_APP_PRIVATE_KEY`
+
+Grant only these permissions, leave webhooks off, and install the App only on repositories that need it. Keep the private key in Actions secrets. Never commit it or pass it to the PRØTOCOL action.
+
+See [docs/WORKFLOWS.md](docs/WORKFLOWS.md#github-app-identity-protocol-reviewsbot) for setup steps, per-job token permissions, verification, and troubleshooting.
 
 ## Configuration
 
