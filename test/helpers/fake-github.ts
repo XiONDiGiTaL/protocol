@@ -129,6 +129,7 @@ export class FakeGitHub {
   contents = new Map<string, string>();
   externalContents = new Map<string, string>();
   externalRepoStatus = new Map<string, number>();
+  routeFailures = new Map<string, number>();
   onRequest?: (request: RecordedRequest) => void | Promise<void>;
   pulls = new Map<number, FakePull>();
   pullCommits = new Map<number, Array<{ sha: string; commit: { message: string } }>>();
@@ -170,6 +171,10 @@ export class FakeGitHub {
 
   setExternalRepoStatus(repoFullName: string, status: number): void {
     this.externalRepoStatus.set(repoFullName.toLowerCase(), status);
+  }
+
+  failRoute(method: string, path: string, status: number): void {
+    this.routeFailures.set(`${method.toUpperCase()} ${path}`, status);
   }
 
   getContent(ref: string, filePath: string): string | undefined {
@@ -401,6 +406,12 @@ export class FakeGitHub {
     const auth = req.headers.authorization;
     if (path !== '/health' && auth !== `Bearer ${this.token}`) {
       return this.send(res, 401, { message: 'Bad credentials' });
+    }
+    const routeFailure = this.routeFailures.get(`${method} ${path}`);
+    if (routeFailure !== undefined) {
+      return this.send(res, routeFailure, {
+        message: routeFailure === 403 ? 'Resource not accessible by integration' : 'Injected API failure'
+      });
     }
 
         try {

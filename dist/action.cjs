@@ -10285,11 +10285,12 @@ function linkedIssueNumbers(body, commitMessages) {
   }
   return unique(numbers).slice(0, 6);
 }
-async function fetchChecks(client, owner, repo, headSha, logger) {
+async function fetchChecks(client, owner, repo, headSha, logger, onError) {
   try {
     const raw = await client.getCheckRuns(owner, repo, headSha);
     return raw.check_runs.map(toExistingCheck).filter((check) => check.name !== "PR\xD8TOCOL / Review").slice(0, 50);
   } catch (error) {
+    onError?.();
     logger.debug(`Existing check runs could not be read: ${errorMessage(error)}`);
     return [];
   }
@@ -10363,10 +10364,13 @@ async function retrieveReviewContext(input) {
     }
   };
   const commitsPromise = client.listPullCommits(owner, repo, pull.number).catch((error) => {
+    incompleteReasons.push("Pull request commit history could not be read; commit-based context is limited.");
     logger.debug(`Pull request commits could not be read: ${errorMessage(error)}`);
     return [];
   });
-  const checksPromise = config.pull_requests.review.include_existing_checks ? fetchChecks(client, owner, repo, headSha, logger) : Promise.resolve([]);
+  const checksPromise = config.pull_requests.review.include_existing_checks ? fetchChecks(client, owner, repo, headSha, logger, () => {
+    incompleteReasons.push("Existing check runs could not be read; reported checks may be incomplete.");
+  }) : Promise.resolve([]);
   const changedContents = /* @__PURE__ */ new Map();
   const dependencyManifests = [];
   const skippedSensitive = [];
@@ -10451,6 +10455,7 @@ async function retrieveReviewContext(input) {
     baseTree = tree.entries.filter((entry) => entry.type === "blob");
     treeAvailable = true;
   } catch (error) {
+    incompleteReasons.push("The base repository tree could not be read; related-file context is limited.");
     logger.debug(`Repository tree unavailable; related context is limited: ${errorMessage(error)}`);
   }
   const treeByPath = new Map(baseTree.map((entry) => [entry.path, entry]));
@@ -12665,7 +12670,17 @@ async function runReview(options) {
     return { skipped: true, reason: `Pull request is ${pull.state}.`, findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
   }
   const trustedLogin = await client.getAuthenticatedLogin();
-  const reviews = await client.listReviews(owner, repo, prNumber);
+  const earlyIncompleteReasons = [];
+  const earlyBlockedReasons = [];
+  let reviews = [];
+  try {
+    reviews = await client.listReviews(owner, repo, prNumber);
+  } catch (error) {
+    earlyIncompleteReasons.push(
+      "Review history could not be read; duplicate suppression and finding-history reconciliation may be incomplete."
+    );
+    logger.warn(`Could not read review history; continuing without stored findings: ${errorMessage(error)}`);
+  }
   const previousState = findLatestReviewState(reviews, trustedLogin);
   const headSha = pull.head.sha;
   const draft = Boolean(pull.draft);
@@ -12688,7 +12703,13 @@ async function runReview(options) {
   const reactionIdentities = [];
   if (trustedLogin) reactionIdentities.push(trustedLogin);
   let summaryCommentId;
-  const files = await client.listPullFiles(owner, repo, prNumber);
+  let files = [];
+  try {
+    files = await client.listPullFiles(owner, repo, prNumber);
+  } catch (error) {
+    earlyBlockedReasons.push("The changed-file list could not be retrieved from GitHub; changed files could not be analyzed.");
+    logger.warn(`Could not retrieve changed files; posting a blocked analysis: ${errorMessage(error)}`);
+  }
   logger.info(`Reviewing ${owner}/${repo}#${prNumber} at ${shortSha(headSha)} (${files.length} changed file(s)).`);
   const context = await retrieveReviewContext({
     client,
@@ -12700,8 +12721,8 @@ async function runReview(options) {
     previousState,
     logger
   });
-  const incompleteReasons = [...context.incompleteReasons];
-  const blockedReasons = [...context.blockedReasons];
+  const incompleteReasons = [...earlyIncompleteReasons, ...context.incompleteReasons];
+  const blockedReasons = [...earlyBlockedReasons, ...context.blockedReasons];
   const toolStatuses = [];
   const deterministicRaw = [];
   const completeness = {
@@ -12961,7 +12982,19 @@ async function runReview(options) {
   try {
     latestPull = await client.getPullRequest(owner, repo, prNumber);
   } catch (error) {
-    throw new Error(`Could not revalidate pull request #${prNumber} before publication: ${errorMessage(error)}`);
+    logger.warn(`Could not revalidate pull request #${prNumber} before publication; skipping all writes: ${errorMessage(error)}`);
+    return {
+      skipped: true,
+      reason: `Could not revalidate pull request #${prNumber} before publication; stale or unverified results were not published.`,
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...previousState ? { state: previousState } : {},
+      analysisComplete: false
+    };
   }
   const latestSnapshot = validatePullSnapshot(latestPull, owner, repo, prNumber);
   if (!latestSnapshot.ok) {
@@ -12991,6 +13024,21 @@ async function runReview(options) {
     return {
       skipped: true,
       reason: "Pull request draft status changed during analysis; stale review results were not published. A fresh run is required.",
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...previousState ? { state: previousState } : {},
+      analysisComplete: false
+    };
+  }
+  if (latestPull.state !== pull.state) {
+    logger.info("Skipping review publication: pull request state changed during analysis.");
+    return {
+      skipped: true,
+      reason: `Pull request state changed from ${pull.state} to ${latestPull.state} during analysis; stale review results were not published.`,
       findingsCount: 0,
       openCount: 0,
       newFindings: 0,
@@ -13171,7 +13219,7 @@ async function runReview(options) {
     aiStatus,
     state,
     outcome,
-    analysisComplete: outcome === "passed" || outcome === "failed",
+    analysisComplete: blockedReasons.length === 0 && incompleteReasons.length === 0,
     incompleteReasons,
     blockedReasons,
     draft,
@@ -15957,9 +16005,9 @@ async function runAction(options = {}) {
     try {
       validatedPull = await client.getPullRequest(repository.owner, repository.repo, prNumber);
     } catch (error) {
-      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) {
+      if (error instanceof GitHubApiError) {
         const reason = `Could not retrieve pull request #${prNumber} from ${repository.owner}/${repository.repo}: ${errorMessage(error)}`;
-        logger.info(`Skipping: ${reason}`);
+        logger.warn(`Skipping: ${reason}`);
         return { ok: true, mode: "skip", skipped: true, reason };
       }
       throw error;
@@ -16136,7 +16184,7 @@ async function runAction(options = {}) {
     writeGitHubOutput(outputsPath, "labels_applied", "");
     writeGitHubOutput(outputsPath, "report_path", "");
     writeGitHubOutput(outputsPath, "analysis_outcome", review.outcome ?? "passed");
-    writeGitHubOutput(outputsPath, "analysis_complete", String(review.outcome !== "incomplete" && review.outcome !== "blocked"));
+    writeGitHubOutput(outputsPath, "analysis_complete", String(review.analysisComplete ?? false));
     if (review.reviewUrl) writeGitHubOutput(outputsPath, "review_url", review.reviewUrl);
     return { ok: true, mode: "review", skipped: false, review };
   }

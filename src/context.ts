@@ -264,7 +264,8 @@ async function fetchChecks(
   owner: string,
   repo: string,
   headSha: string,
-  logger: Logger
+  logger: Logger,
+  onError?: () => void
 ): Promise<ExistingCheck[]> {
   try {
     const raw = await client.getCheckRuns(owner, repo, headSha);
@@ -273,6 +274,7 @@ async function fetchChecks(
       .filter((check) => check.name !== 'PRØTOCOL / Review')
       .slice(0, 50);
   } catch (error) {
+    onError?.();
     logger.debug(`Existing check runs could not be read: ${errorMessage(error)}`);
     return [];
   }
@@ -359,11 +361,14 @@ export async function retrieveReviewContext(input: {
 
   // Fetch commits and existing checks in parallel with PR content.
   const commitsPromise = client.listPullCommits(owner, repo, pull.number).catch((error) => {
+    incompleteReasons.push('Pull request commit history could not be read; commit-based context is limited.');
     logger.debug(`Pull request commits could not be read: ${errorMessage(error)}`);
     return [] as RelatedCommit[];
   });
   const checksPromise = config.pull_requests.review.include_existing_checks
-    ? fetchChecks(client, owner, repo, headSha, logger)
+    ? fetchChecks(client, owner, repo, headSha, logger, () => {
+        incompleteReasons.push('Existing check runs could not be read; reported checks may be incomplete.');
+      })
     : Promise.resolve([] as ExistingCheck[]);
 
   const changedContents = new Map<string, string>();
@@ -456,6 +461,7 @@ export async function retrieveReviewContext(input: {
     baseTree = tree.entries.filter((entry) => entry.type === 'blob');
     treeAvailable = true;
   } catch (error) {
+    incompleteReasons.push('The base repository tree could not be read; related-file context is limited.');
     logger.debug(`Repository tree unavailable; related context is limited: ${errorMessage(error)}`);
   }
   const treeByPath = new Map(baseTree.map((entry) => [entry.path, entry]));

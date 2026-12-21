@@ -18,7 +18,7 @@ const TARGET_REPO = 'EmblemWeave';
 const TARGET = `${TARGET_OWNER}/${TARGET_REPO}`;
 const BASE_SHA = '1111111111111111111111111111111111111111';
 
-function configYaml(options: { policy?: string; failCheckOn?: string } = {}): string {
+function configYaml(options: { policy?: string; failCheckOn?: string; includeExistingChecks?: boolean } = {}): string {
   return `version: 1
 general:
   enabled: true
@@ -36,7 +36,7 @@ pull_requests:
       enabled: false
     dependency_scan:
       enabled: false
-    include_existing_checks: false
+    include_existing_checks: ${options.includeExistingChecks === true ? 'true' : 'false'}
   ai:
     enabled: false
 reactions:
@@ -125,7 +125,7 @@ function envFor(gh: FakeGitHub, stateDir: string): NodeJS.ProcessEnv {
 }
 
 async function withRepo(
-  options: { policy?: string; failCheckOn?: string },
+  options: { policy?: string; failCheckOn?: string; includeExistingChecks?: boolean },
   seed: (gh: FakeGitHub) => void,
   run: (gh: FakeGitHub, stateDir: string) => Promise<void>
 ): Promise<void> {
@@ -500,6 +500,71 @@ test('analysis whose head SHA changes during processing publishes no stale write
     const output = await readFile(path.join(stateDir, 'output.txt'), 'utf8').catch(() => '');
     assert.match(output, /review_event=skipped/);
     assert.match(output, /analysis_complete=false/);
+  });
+});
+
+test('failed findings with blocked inputs report analysis_complete false', async () => {
+  const headSha = shaFor('failed-blocked', '5');
+  await withRepo({}, (gh) => {
+    gh.setExternalRepoStatus('ghost/EmblemWeave', 404);
+    gh.addPull(fakePull({
+      number: 18,
+      headSha,
+      headRepo: 'ghost/EmblemWeave',
+      files: [
+        cleanFile('src/eval.ts', 'export function run(input: string) { return eval(input); }\n'),
+        { filename: 'src/missing.ts', status: 'added', additions: 1 }
+      ]
+    }));
+  }, async (gh, stateDir) => {
+    const result = await review(gh, stateDir, 'opened', gh.pulls.get(18)!);
+    assert.equal(result.review?.outcome, 'failed');
+    assert.equal(result.review?.checkConclusion, 'failure');
+    assert.equal(result.review?.analysisComplete, false);
+    assert.match(result.review?.reviewBody ?? '', /Analysis completeness/);
+    const outputs = await readFile(path.join(stateDir, 'output.txt'), 'utf8');
+    assert.match(outputs, /analysis_outcome=failed/);
+    assert.match(outputs, /analysis_complete=false/);
+  });
+});
+
+test('API read failures become blocked or incomplete analyses instead of crashes or green passes', async () => {
+  const filesHead = shaFor('files-fail', '6');
+  const reviewsHead = shaFor('reviews-fail', '7');
+  const checksHead = shaFor('checks-fail', '8');
+  await withRepo({ includeExistingChecks: true }, (gh) => {
+    for (const [number, headSha] of [[19, filesHead], [20, reviewsHead], [21, checksHead]] as const) {
+      gh.setContent(headSha, 'src/feature.ts', 'export const answer = 42;\n');
+      gh.addPull(fakePull({ number, headSha, files: [cleanFile()] }));
+    }
+    gh.failRoute('GET', `/repos/${TARGET}/pulls/19/files`, 403);
+    gh.failRoute('GET', `/repos/${TARGET}/pulls/20/reviews`, 500);
+    gh.failRoute('GET', `/repos/${TARGET}/commits/${checksHead}/check-runs`, 403);
+  }, async (gh, stateDir) => {
+    const fileFailure = await review(gh, stateDir, 'opened', gh.pulls.get(19)!);
+    assert.equal(fileFailure.skipped, false);
+    assert.equal(fileFailure.review?.outcome, 'blocked');
+    assert.equal(fileFailure.review?.checkConclusion, 'neutral');
+    assert.equal(fileFailure.review?.analysisComplete, false);
+    assert.match(fileFailure.review?.reviewBody ?? '', /changed-file list could not be retrieved/i);
+    assert.equal(gh.reviews.get(19)?.length, 1);
+    assert.equal((gh.checkRuns.get(filesHead) ?? []).find((check) => check.name === 'PRØTOCOL / Review')?.conclusion, 'neutral');
+
+    const historyFailure = await review(gh, stateDir, 'opened', gh.pulls.get(20)!);
+    assert.equal(historyFailure.skipped, false);
+    assert.equal(historyFailure.review?.outcome, 'incomplete');
+    assert.equal(historyFailure.review?.checkConclusion, 'neutral');
+    assert.equal(historyFailure.review?.analysisComplete, false);
+    assert.match(historyFailure.review?.reviewBody ?? '', /Review history could not be read/i);
+    assert.equal(gh.reviews.get(20)?.length, 1);
+
+    const checksFailure = await review(gh, stateDir, 'opened', gh.pulls.get(21)!);
+    assert.equal(checksFailure.skipped, false);
+    assert.equal(checksFailure.review?.outcome, 'incomplete');
+    assert.equal(checksFailure.review?.checkConclusion, 'neutral');
+    assert.equal(checksFailure.review?.analysisComplete, false);
+    assert.match(checksFailure.review?.reviewBody ?? '', /Existing check runs could not be read/i);
+    assert.equal(gh.reviews.get(21)?.length, 1);
   });
 });
 

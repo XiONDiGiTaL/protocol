@@ -402,9 +402,9 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     try {
       validatedPull = await client.getPullRequest(repository.owner, repository.repo, prNumber);
     } catch (error) {
-      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) {
+      if (error instanceof GitHubApiError) {
         const reason = `Could not retrieve pull request #${prNumber} from ${repository.owner}/${repository.repo}: ${errorMessage(error)}`;
-        logger.info(`Skipping: ${reason}`);
+        logger.warn(`Skipping: ${reason}`);
         return { ok: true, mode: 'skip', skipped: true, reason };
       }
       throw error;
@@ -596,7 +596,7 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     writeGitHubOutput(outputsPath, 'labels_applied', '');
     writeGitHubOutput(outputsPath, 'report_path', '');
     writeGitHubOutput(outputsPath, 'analysis_outcome', review.outcome ?? 'passed');
-    writeGitHubOutput(outputsPath, 'analysis_complete', String(review.outcome !== 'incomplete' && review.outcome !== 'blocked'));
+    writeGitHubOutput(outputsPath, 'analysis_complete', String(review.analysisComplete ?? false));
     if (review.reviewUrl) writeGitHubOutput(outputsPath, 'review_url', review.reviewUrl);
     return { ok: true, mode: 'review', skipped: false, review };
   }

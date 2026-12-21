@@ -33,6 +33,7 @@ import {
   type AIStatus,
   type ClassifiedFinding,
   type Finding,
+  type PullRequestFile,
   type PullRequestInfo,
   type RawFinding,
   type ReviewCommentInput,
@@ -158,7 +159,17 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   }
 
   const trustedLogin = await client.getAuthenticatedLogin();
-  const reviews = await client.listReviews(owner, repo, prNumber);
+  const earlyIncompleteReasons: string[] = [];
+  const earlyBlockedReasons: string[] = [];
+  let reviews: Awaited<ReturnType<GitHubClient['listReviews']>> = [];
+  try {
+    reviews = await client.listReviews(owner, repo, prNumber);
+  } catch (error) {
+    earlyIncompleteReasons.push(
+      'Review history could not be read; duplicate suppression and finding-history reconciliation may be incomplete.'
+    );
+    logger.warn(`Could not read review history; continuing without stored findings: ${errorMessage(error)}`);
+  }
   const previousState = findLatestReviewState(reviews, trustedLogin);
   const headSha = pull.head.sha;
   const draft = Boolean(pull.draft);
@@ -183,7 +194,13 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   if (trustedLogin) reactionIdentities.push(trustedLogin);
   let summaryCommentId: number | undefined;
 
-  const files = await client.listPullFiles(owner, repo, prNumber);
+  let files: PullRequestFile[] = [];
+  try {
+    files = await client.listPullFiles(owner, repo, prNumber);
+  } catch (error) {
+    earlyBlockedReasons.push('The changed-file list could not be retrieved from GitHub; changed files could not be analyzed.');
+    logger.warn(`Could not retrieve changed files; posting a blocked analysis: ${errorMessage(error)}`);
+  }
   logger.info(`Reviewing ${owner}/${repo}#${prNumber} at ${shortSha(headSha)} (${files.length} changed file(s)).`);
   const context = await retrieveReviewContext({
     client,
@@ -196,8 +213,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     logger
   });
 
-  const incompleteReasons = [...context.incompleteReasons];
-  const blockedReasons = [...context.blockedReasons];
+  const incompleteReasons = [...earlyIncompleteReasons, ...context.incompleteReasons];
+  const blockedReasons = [...earlyBlockedReasons, ...context.blockedReasons];
   const toolStatuses: ToolStatus[] = [];
   const deterministicRaw: RawFinding[] = [];
   const completeness: AnalysisCompleteness = {
@@ -519,7 +536,19 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   try {
     latestPull = await client.getPullRequest(owner, repo, prNumber);
   } catch (error) {
-    throw new Error(`Could not revalidate pull request #${prNumber} before publication: ${errorMessage(error)}`);
+    logger.warn(`Could not revalidate pull request #${prNumber} before publication; skipping all writes: ${errorMessage(error)}`);
+    return {
+      skipped: true,
+      reason: `Could not revalidate pull request #${prNumber} before publication; stale or unverified results were not published.`,
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...(previousState ? { state: previousState } : {}),
+      analysisComplete: false
+    };
   }
   const latestSnapshot = validatePullSnapshot(latestPull, owner, repo, prNumber);
   if (!latestSnapshot.ok) {
@@ -549,6 +578,21 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     return {
       skipped: true,
       reason: 'Pull request draft status changed during analysis; stale review results were not published. A fresh run is required.',
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...(previousState ? { state: previousState } : {}),
+      analysisComplete: false
+    };
+  }
+  if (latestPull.state !== pull.state) {
+    logger.info('Skipping review publication: pull request state changed during analysis.');
+    return {
+      skipped: true,
+      reason: `Pull request state changed from ${pull.state} to ${latestPull.state} during analysis; stale review results were not published.`,
       findingsCount: 0,
       openCount: 0,
       newFindings: 0,
@@ -747,7 +791,7 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     aiStatus,
     state,
     outcome,
-    analysisComplete: outcome === 'passed' || outcome === 'failed',
+    analysisComplete: blockedReasons.length === 0 && incompleteReasons.length === 0,
     incompleteReasons,
     blockedReasons,
     draft,
