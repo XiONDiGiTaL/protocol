@@ -20,9 +20,9 @@ These templates:
 
 Eligibility is based only on the pull request's destination (base repository). Hidden branch checks, head-repository guards, author allowlists, and contributor-association filters are intentionally not used. Draft pull requests are inspected and reported, but they are never approved. A new head commit triggers a fresh evaluation; stale in-flight analyses skip publication after revalidating the head SHA.
 
-## GitHub App identity (PRØTOCOL[bot])
+## GitHub App identity (protocol-reviews[bot])
 
-PRØTOCOL can authenticate as its own GitHub App instead of the workflow's default `GITHUB_TOKEN`. GitHub Actions remains the execution environment. The App only provides a short-lived installation token for GitHub API calls, so reviews, review comments, issue comments, labels, reactions, and check runs appear under the App's bot account (intended: `PRØTOCOL[bot]`) instead of `github-actions[bot]`.
+PRØTOCOL can authenticate as its own GitHub App instead of the workflow's default `GITHUB_TOKEN`. GitHub Actions remains the execution environment. The App only provides a short-lived installation token for GitHub API calls, so reviews, review comments, issue comments, labels, reactions, and check runs appear under the App's bot account (`protocol-reviews[bot]`) instead of `github-actions[bot]`. The App is named `PRØTOCOL Reviews` with the slug `protocol-reviews`; GitHub reserves the name `PRØTOCOL` for the `@protocol` account.
 
 The App is optional for existing installations. If `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY` are both configured, workflows mint an installation token with the official `actions/create-github-app-token` action. If either secret is missing, token creation is skipped and the action uses `github.token`, preserving existing behavior. No webhooks, callback URLs, OAuth user tokens, or permanent personal access tokens are required. PRØTOCOL never commits code, so Git commit author metadata is unchanged; only GitHub API attribution changes.
 
@@ -42,7 +42,7 @@ Do not grant commit statuses (PRØTOCOL uses check runs, not commit statuses), c
 
 ### Create and install the App (App owner)
 
-1. In GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**. Use the name `PRØTOCOL`, description "An automated pull request review and repository quality assurance bot.", homepage `https://github.com/XiONDiGiTaL/protocol`, webhook **inactive**, and installation scope **Only on this account** (private/unlisted). Select only the permissions in the table above; leave webhook events empty.
+1. In GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**. Use the name `PRØTOCOL Reviews` (not `PRØTOCOL`, which GitHub reserves for the `@protocol` account; the resulting slug is `protocol-reviews` and the bot handle is `protocol-reviews[bot]`), description "An automated pull request review and repository quality assurance bot.", homepage `https://github.com/XiONDiGiTaL/protocol`, webhook **inactive**, and installation scope **Only on this account** (private/unlisted). Select only the permissions in the table above; leave webhook events empty.
 2. Create the App. On the App settings page under **Display information**, upload the square blue Ø mark from [`assets/protocol-mark.png`](../assets/protocol-mark.png) as the App logo (GitHub accepts PNG, JPG, or GIF under 1 MB; 200×200 is recommended).
 3. Record the numeric **App ID** from the App's general settings.
 4. Install the App only on the repositories that need it (initially `XiONDiGiTaL/protocol`; add another repository only when that repository opts in, such as a repository using push analysis). Do not select all repositories.
@@ -82,7 +82,7 @@ The `permissions:` blocks in workflow jobs remain required: they constrain `gith
 
 ### Verify App attribution
 
-After adding the secrets, run a manual review or open a controlled test pull request. In the run log, confirm that **Create PRØTOCOL GitHub App token** ran rather than being skipped. Then confirm that the review, summary comment, reactions, and check run are authored by the App's bot account (for example `PRØTOCOL[bot]`) instead of `github-actions[bot]`.
+After adding the secrets, run a manual review or open a controlled test pull request. In the run log, confirm that **Create PRØTOCOL GitHub App token** ran rather than being skipped. Then confirm that the review, summary comment, reactions, and check run are authored by the App's bot account (`protocol-reviews[bot]`) instead of `github-actions[bot]`.
 
 PRØTOCOL does not create commits. Changing the API token does not change Git commit author or committer metadata; no commit-authorship setting is needed for the current feature set.
 
@@ -92,7 +92,7 @@ PRØTOCOL does not create commits. Changing the API token does not change Git co
 | --- | --- | --- |
 | **Create PRØTOCOL GitHub App token** is skipped and items still appear as `github-actions[bot]` | One or both App secrets are missing at repository/organization level, the secret name is misspelled, or an explicit reusable-workflow caller does not forward them | Add or correct `PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY`; keep `secrets: inherit` or map both secrets explicitly. |
 | Token step fails with `Bad credentials`, `A JSON web token could not be parsed`, or a PEM error | Private key is truncated, has literal `\n` text, includes the wrong key, or does not match `PROTOCOL_APP_ID` | Regenerate the private key in the App settings, replace the `PROTOCOL_APP_PRIVATE_KEY` secret with the complete PEM, and confirm the numeric App ID. |
-| API calls fail with HTTP 403 `Resource not accessible by integration` | App is not installed on this repository, the installation does not include it, the App lacks a permission, or an installation permission update has not been approved | Check **Settings → Applications → Installed GitHub Apps → PRØTOCOL → Configure** and confirm the repository is selected and all required permissions are granted. Approve pending permission updates after changing the App. |
+| API calls fail with HTTP 403 `Resource not accessible by integration` | App is not installed on this repository, the installation does not include it, the App lacks a permission, or an installation permission update has not been approved | Check **Settings → Applications → Installed GitHub Apps → PRØTOCOL Reviews → Configure** and confirm the repository is selected and all required permissions are granted. Approve pending permission updates after changing the App. |
 | Token creation succeeds but some operations fail with 403 | Token was downscoped too narrowly for that job, or a workflow copy requests a permission the installation does not have | Use the workflow/template from this repository; confirm the App has all permissions in the table above. The token step fails closed rather than silently widening scope. |
 | App token has access to only the current repository | `actions/create-github-app-token` scopes the token to the current repository by default | This is intentional. Install the App only on repositories that need it. For pull requests from forks, inaccessible fork head content is reconstructed from the diff or reported as blocked; the App installation is not expanded automatically. |
 | Review/check history markers are not recognized after switching identities | History markers are trusted only from the authenticated identity or a bot account ending in `[bot]` | Confirm the workflow uses the App token and the App's bot user has type `Bot`. Existing bot-authored history remains readable after switching from `github-actions[bot]`. |

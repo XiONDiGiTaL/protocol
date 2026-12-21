@@ -13,7 +13,8 @@
 # commit's configuration for push analysis. Never add actions/checkout to the
 # review job.
 #
-# To act as the PRØTOCOL GitHub App (PRØTOCOL[bot]), add repository secrets
+# To act as the PRØTOCOL Reviews GitHub App (slug protocol-reviews, bot handle
+# protocol-reviews[bot]), add repository secrets
 # PROTOCOL_APP_ID and PROTOCOL_APP_PRIVATE_KEY. Without both secrets, jobs
 # fall back to github.token (github-actions[bot]). See docs/WORKFLOWS.md.
 #

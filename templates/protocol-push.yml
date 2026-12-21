@@ -7,7 +7,8 @@
 # checks: write. Pin a full commit SHA instead of @v1 when immutable pins are
 # required.
 #
-# To act as the PRØTOCOL GitHub App (PRØTOCOL[bot]), add repository secrets
+# To act as the PRØTOCOL Reviews GitHub App (slug protocol-reviews, bot handle
+# protocol-reviews[bot]), add repository secrets
 # PROTOCOL_APP_ID and PROTOCOL_APP_PRIVATE_KEY. Without both secrets, the job
 # falls back to github.token (github-actions[bot]). See docs/WORKFLOWS.md.
 name: PRØTOCOL Push Analysis
