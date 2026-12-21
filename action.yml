@@ -7,7 +7,7 @@ branding:
 
 inputs:
   github_token:
-    description: 'GitHub token used for read API calls and check/issue writes. Use secrets.GITHUB_TOKEN with least-privilege permissions.'
+    description: 'GitHub token used for read API calls and check/issue writes. Pass a PRØTOCOL GitHub App installation token for PRØTOCOL[bot] attribution, or secrets.GITHUB_TOKEN as a compatibility fallback. Use least-privilege permissions.'
     required: true
   ai_api_key:
     description: 'Optional free-tier API key for the first AI provider. Prefer provider-specific secrets and never commit keys.'

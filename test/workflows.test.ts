@@ -18,6 +18,54 @@ const REVIEW_PERMISSIONS = {
   issues: 'write',
   checks: 'write'
 };
+const APP_TOKEN_PERMISSIONS: Record<string, Record<string, string>> = {
+  '.github/workflows/review.yml#review': {
+    contents: 'read',
+    metadata: 'read',
+    'pull-requests': 'write',
+    issues: 'write',
+    checks: 'write'
+  },
+  '.github/workflows/issues.yml#classify': {
+    contents: 'read',
+    metadata: 'read',
+    issues: 'write'
+  },
+  '.github/workflows/intelligence.yml#intelligence': {
+    contents: 'read',
+    metadata: 'read',
+    'pull-requests': 'read',
+    issues: 'write'
+  },
+  'templates/protocol.yml#review': {
+    contents: 'read',
+    metadata: 'read',
+    'pull-requests': 'write',
+    issues: 'write',
+    checks: 'write'
+  },
+  'templates/protocol.yml#issues': {
+    contents: 'read',
+    metadata: 'read',
+    issues: 'write'
+  },
+  'templates/protocol.yml#intelligence': {
+    contents: 'read',
+    metadata: 'read',
+    'pull-requests': 'read',
+    issues: 'write'
+  },
+  'templates/protocol.yml#push': {
+    contents: 'read',
+    metadata: 'read',
+    checks: 'write'
+  },
+  'templates/protocol-push.yml#push': {
+    contents: 'read',
+    metadata: 'read',
+    checks: 'write'
+  }
+};
 
 type Workflow = Record<string, any>;
 type Job = Record<string, any>;
@@ -95,12 +143,77 @@ test('reusable review workflow accepts internal and fork events without head-rep
   const workflow = assertReviewWorkflowIsSafe('.github/workflows/review.yml', { jobName: 'review', workflowCall: true });
   const on = workflow.on as Record<string, any>;
   assert.ok(on.workflow_call, 'must remain callable as a reusable workflow');
+  assert.equal(on.workflow_call.secrets?.PROTOCOL_APP_ID?.required, false);
+  assert.equal(on.workflow_call.secrets?.PROTOCOL_APP_PRIVATE_KEY?.required, false);
   const job = getJob(workflow, 'review');
   assert.ok(job['if'].includes("github.event_name == 'pull_request'"), 'keeps compatibility with pull_request callers');
   assert.ok(job['if'].includes("github.event_name == 'pull_request_target'"));
-  const step = (job.steps as Array<Record<string, any>>)[0]!;
-  assert.ok(String(step.uses).startsWith('XiONDiGiTaL/protocol@'));
+  const steps = job.steps as Array<Record<string, any>>;
+  const step = steps.find((item) => String(item.uses ?? '').startsWith('XiONDiGiTaL/protocol@'));
+  assert.ok(step, 'must run the PRØTOCOL action');
   assert.equal(step.with.mode, 'review');
+});
+
+test('PRØTOCOL jobs use the GitHub App token when configured and fall back to GITHUB_TOKEN', () => {
+  const files = Array.from(new Set(Object.keys(APP_TOKEN_PERMISSIONS).map((key) => key.split('#')[0]!)));
+  for (const file of files) {
+    const workflow = loadWorkflow(file);
+    const secrets = (workflow.on as Record<string, any>)?.workflow_call?.secrets;
+    if (secrets) {
+      assert.equal(secrets.PROTOCOL_APP_ID?.required, false, `${file} must declare optional PROTOCOL_APP_ID`);
+      assert.equal(
+        secrets.PROTOCOL_APP_PRIVATE_KEY?.required,
+        false,
+        `${file} must declare optional PROTOCOL_APP_PRIVATE_KEY`
+      );
+    }
+    for (const [jobName, rawJob] of Object.entries(workflow.jobs ?? {})) {
+      const job = rawJob as Job;
+      const key = `${file}#${jobName}`;
+      const expected = APP_TOKEN_PERMISSIONS[key];
+      const steps = Array.isArray(job.steps) ? (job.steps as Array<Record<string, any>>) : [];
+      const protocolSteps = steps.filter((step) => String(step.uses ?? '').startsWith('XiONDiGiTaL/protocol@'));
+      if (!expected) {
+        assert.equal(protocolSteps.length, 0, `${key} unexpectedly runs the PRØTOCOL action without an expected token policy`);
+        continue;
+      }
+      assert.equal(protocolSteps.length, 1, `${key} must run the PRØTOCOL action once`);
+      const protocolStep = protocolSteps[0]!;
+      const appStep = steps.find((step) => String(step.uses ?? '').startsWith('actions/create-github-app-token@'));
+      assert.ok(appStep, `${key} must create a PRØTOCOL GitHub App token`);
+      assert.match(
+        String(appStep.uses),
+        /^actions\/create-github-app-token@[0-9a-f]{40}$/,
+        `${key} app token action must be SHA-pinned`
+      );
+      assert.ok(appStep.id, `${key} app token step needs an id`);
+      assert.equal(appStep.if, "${{ env.PROTOCOL_APP_CONFIGURED == 'true' }}");
+      assert.equal(appStep.with?.['app-id'], '${{ secrets.PROTOCOL_APP_ID }}');
+      assert.equal(appStep.with?.['private-key'], '${{ secrets.PROTOCOL_APP_PRIVATE_KEY }}');
+      const jobEnv = job.env as Record<string, any> | undefined;
+      assert.match(String(jobEnv?.PROTOCOL_APP_CONFIGURED ?? ''), /PROTOCOL_APP_ID/);
+      assert.match(String(jobEnv?.PROTOCOL_APP_CONFIGURED ?? ''), /PROTOCOL_APP_PRIVATE_KEY/);
+      for (const [permission, level] of Object.entries(expected)) {
+        assert.equal(appStep.with?.[`permission-${permission}`], level, `${key} permission-${permission}`);
+      }
+      const permissionKeys = Object.keys(appStep.with ?? {}).filter((name) => name.startsWith('permission-'));
+      assert.deepEqual(
+        permissionKeys.sort(),
+        Object.keys(expected)
+          .map((permission) => `permission-${permission}`)
+          .sort(),
+        `${key} must request only the expected App token permissions`
+      );
+      assert.equal(
+        protocolStep.with?.github_token,
+        '${{ steps.' + String(appStep.id) + '.outputs.token || github.token }}'
+      );
+      assert.ok(
+        steps.indexOf(appStep) < steps.indexOf(protocolStep),
+        `${key} must create the App token before running PRØTOCOL`
+      );
+    }
+  }
 });
 
 test('self-review workflow uses the same owner-independent pull_request_target lane', () => {
