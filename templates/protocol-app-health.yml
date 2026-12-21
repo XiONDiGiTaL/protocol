@@ -1,0 +1,26 @@
+# PRØTOCOL — manual PRØTOCOL Reviews App health check.
+#
+# Reports repository secret presence, App token creation, installation,
+# required permissions, and bot attribution for this repository.
+# Copy to .github/workflows/protocol-app-health.yml.
+# Run manually from Actions → "PRØTOCOL App Health Check" → Run workflow,
+# or with: gh workflow run protocol-app-health.yml --repo OWNER/REPO
+#
+# Requires repository secrets PROTOCOL_APP_ID and PROTOCOL_APP_PRIVATE_KEY.
+# The workflow never checks out repository or pull request code. The private
+# key is passed only to the pinned actions/create-github-app-token step.
+# The App token creates one neutral PRØTOCOL / App Health Check check run to
+# verify protocol-reviews[bot] attribution. The job fails when any check fails.
+name: PRØTOCOL App Health Check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  health:
+    permissions:
+      contents: read
+    uses: XiONDiGiTaL/protocol/.github/workflows/app-health.yml@v1
+    secrets: inherit

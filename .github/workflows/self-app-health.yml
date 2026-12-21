@@ -1,0 +1,13 @@
+name: PRØTOCOL Self App Health Check
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  health:
+    permissions:
+      contents: read
+    uses: XiONDiGiTaL/protocol/.github/workflows/app-health.yml@v1
+    secrets: inherit

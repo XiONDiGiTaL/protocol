@@ -1,0 +1,46 @@
+name: PRØTOCOL App Health Check (reusable)
+
+on:
+  workflow_call:
+    secrets:
+      PROTOCOL_APP_ID:
+        required: false
+      PROTOCOL_APP_PRIVATE_KEY:
+        required: false
+
+permissions: {}
+
+jobs:
+  health:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PROTOCOL_APP_CONFIGURED: "${{ secrets.PROTOCOL_APP_ID != '' && secrets.PROTOCOL_APP_PRIVATE_KEY != '' }}"
+    steps:
+      - name: Create PRØTOCOL GitHub App token
+        id: protocol-app
+        if: ${{ env.PROTOCOL_APP_CONFIGURED == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ secrets.PROTOCOL_APP_ID }}
+          private-key: ${{ secrets.PROTOCOL_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-metadata: read
+          permission-pull-requests: write
+          permission-issues: write
+          permission-checks: write
+
+      - name: Run PRØTOCOL App health check
+        uses: XiONDiGiTaL/protocol@v1
+        with:
+          github_token: ${{ steps.protocol-app.outputs.token || github.token }}
+          mode: app-health
+        env:
+          PROTOCOL_APP_ID_PRESENT: "${{ secrets.PROTOCOL_APP_ID != '' }}"
+          PROTOCOL_APP_PRIVATE_KEY_PRESENT: "${{ secrets.PROTOCOL_APP_PRIVATE_KEY != '' }}"
+          PROTOCOL_APP_TOKEN_OUTCOME: "${{ steps.protocol-app.outcome }}"
+          PROTOCOL_APP_SLUG: "${{ steps.protocol-app.outputs.app-slug }}"
+          PROTOCOL_APP_INSTALLATION_ID: "${{ steps.protocol-app.outputs.installation-id }}"
