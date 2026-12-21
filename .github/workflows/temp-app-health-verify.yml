@@ -1,0 +1,67 @@
+name: Temp App Health Verification
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out temporary verification branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: temp/app-health
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '20'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check temporary patch script syntax
+        run: node --check scripts/temp-apply-app-health.mjs
+
+      - name: Apply App health changes and run checks
+        run: |
+          set -euo pipefail
+          node scripts/temp-apply-app-health.mjs
+          git diff --check
+          npm run check
+
+      - name: Stage verified preview commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          base_sha="621ba0de33ea36c79978094879533bcb21d7567a"
+          git cat-file -e "$base_sha^{commit}"
+          rm -f .github/workflows/temp-app-health-verify.yml scripts/temp-apply-app-health.mjs
+          git add -A
+          full_tree_sha="$(git write-tree)"
+          echo "Verified full tree: $full_tree_sha"
+          mkdir -p temp-preview-files
+          cp .github/workflows/app-health.yml temp-preview-files/app-health.yml
+          cp .github/workflows/self-app-health.yml temp-preview-files/self-app-health.yml
+          printf '%s\n' "$full_tree_sha" > temp-preview-files/verified-tree-sha.txt
+          rm -f .github/workflows/app-health.yml .github/workflows/self-app-health.yml
+          git add -A
+          preview_tree_sha="$(git write-tree)"
+          if git diff --name-only "$base_sha" "$preview_tree_sha" | grep '^\.github/workflows/'; then
+            echo "preview still modifies workflow files"
+            exit 1
+          fi
+          export GIT_AUTHOR_NAME="XiONDiGiTaL"
+          export GIT_AUTHOR_EMAIL="53795273+XiONDiGiTaL@users.noreply.github.com"
+          export GIT_COMMITTER_NAME="XiONDiGiTaL"
+          export GIT_COMMITTER_EMAIL="53795273+XiONDiGiTaL@users.noreply.github.com"
+          commit_sha="$(git commit-tree "$preview_tree_sha" -p "$base_sha" -m "Preview App health check changes")"
+          git --no-pager diff --stat "$base_sha" "$preview_tree_sha"
+          git --no-pager diff --check "$base_sha" "$preview_tree_sha"
+          git push origin "+$commit_sha:refs/heads/temp/app-health-preview"
+          echo "Preview commit: $commit_sha"
