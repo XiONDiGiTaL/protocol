@@ -36,10 +36,12 @@ import {
   type PullRequestInfo,
   type RawFinding,
   type ReviewCommentInput,
+  type ReviewOutcome,
   type ReviewState,
   type Severity,
   type ToolStatus
 } from './types.js';
+import { validatePullSnapshot } from './pull.js';
 import { errorMessage, shortSha } from './util.js';
 
 export interface RunReviewOptions {
@@ -50,6 +52,7 @@ export interface RunReviewOptions {
   prNumber: number;
   logger: Logger;
   forceReview?: boolean;
+  initialPull?: PullRequestInfo;
   apiKeyInput?: string;
   env?: NodeJS.ProcessEnv;
   secrets?: string[];
@@ -62,6 +65,7 @@ export interface RunReviewOptions {
 export interface ReviewReactionResult {
   enabled: boolean;
   outcome?: 'clean' | 'changes_required' | 'warning';
+  analysisOutcome?: ReviewOutcome;
   statusEmoji?: string;
   inProgressReaction?: string;
   finalReaction?: string;
@@ -85,6 +89,12 @@ export interface RunReviewResult {
   inlineComments: number;
   aiStatus?: AIStatus;
   state?: ReviewState;
+  outcome?: ReviewOutcome;
+  analysisComplete?: boolean;
+  incompleteReasons?: string[];
+  blockedReasons?: string[];
+  draft?: boolean;
+  headRepositoryNotes?: string[];
   reviewBody?: string;
   reviewUrl?: string;
   toolStatuses: ToolStatus[];
@@ -135,7 +145,13 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     return { skipped: true, reason: 'Pull request subsystem disabled.', findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
   }
 
-  const pull = await client.getPullRequest(owner, repo, prNumber);
+  const pull = options.initialPull ?? (await client.getPullRequest(owner, repo, prNumber));
+  const snapshotValidation = validatePullSnapshot(pull, owner, repo, prNumber);
+  if (!snapshotValidation.ok) {
+    throw new Error(
+      `Pull request #${prNumber} target validation failed: ${snapshotValidation.reason ?? 'invalid pull request metadata'}`
+    );
+  }
   if (pull.state !== 'open' && !options.forceReview) {
     logger.info(`Skipping review: pull request #${prNumber} is ${pull.state}.`);
     return { skipped: true, reason: `Pull request is ${pull.state}.`, findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
@@ -145,7 +161,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   const reviews = await client.listReviews(owner, repo, prNumber);
   const previousState = findLatestReviewState(reviews, trustedLogin);
   const headSha = pull.head.sha;
-  if (previousState?.headSha === headSha && !options.forceReview) {
+  const draft = Boolean(pull.draft);
+  if (previousState?.headSha === headSha && Boolean(previousState.draft) === draft && !options.forceReview) {
     logger.info(`Skipping review: commit ${shortSha(headSha)} already has a PRØTOCOL review.`);
     return {
       skipped: true,
@@ -166,46 +183,6 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   if (trustedLogin) reactionIdentities.push(trustedLogin);
   let summaryCommentId: number | undefined;
 
-  if (reactionsEnabled) {
-    try {
-      const summary = await preparePrSummaryComment({
-        client,
-        owner,
-        repo,
-        prNumber,
-        trustedLogin,
-        headSha,
-        displayEmoji: reactionSettingEmoji(config.reactions.pull_requests.in_progress),
-        run: (previousState?.run ?? 0) + 1
-      });
-      summaryCommentId = summary.commentId;
-      reactionResult.summaryCommentId = summary.commentId;
-      if (summary.htmlUrl) reactionResult.summaryCommentUrl = summary.htmlUrl;
-      if (summary.authorLogin) reactionIdentities.push(summary.authorLogin);
-      try {
-        const sync = await syncCommentReactions({
-          client,
-          owner,
-          repo,
-          commentId: summary.commentId,
-          desiredSetting: config.reactions.pull_requests.in_progress,
-          removePrevious: config.reactions.pull_requests.remove_previous,
-          identities: reactionIdentities,
-          logger
-        });
-        reactionResult.inProgressReaction = sync.applied;
-        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
-        if (sync.errors.length > 0) reactionResult.error = sync.errors.join('; ');
-      } catch (error) {
-        reactionResult.error = errorMessage(error);
-        logger.warn(`Could not apply in-progress reaction: ${errorMessage(error)}. The review will continue.`);
-      }
-    } catch (error) {
-      reactionResult.error = errorMessage(error);
-      logger.warn(`Could not create or update the PRØTOCOL PR summary comment: ${errorMessage(error)}. The review will continue without reactions.`);
-    }
-  }
-
   const files = await client.listPullFiles(owner, repo, prNumber);
   logger.info(`Reviewing ${owner}/${repo}#${prNumber} at ${shortSha(headSha)} (${files.length} changed file(s)).`);
   const context = await retrieveReviewContext({
@@ -219,6 +196,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     logger
   });
 
+  const incompleteReasons = [...context.incompleteReasons];
+  const blockedReasons = [...context.blockedReasons];
   const toolStatuses: ToolStatus[] = [];
   const deterministicRaw: RawFinding[] = [];
   const completeness: AnalysisCompleteness = {
@@ -388,6 +367,23 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     });
   }
 
+  for (const tool of toolStatuses) {
+    if (tool.status === 'failed') {
+      incompleteReasons.push(`Analysis tool ${tool.name} failed: ${tool.detail ?? 'unknown error'}.`);
+    }
+  }
+  const semgrepStatus = toolStatuses.find((tool) => tool.name === 'semgrep');
+  if (
+    config.pull_requests.review.semgrep.enabled &&
+    semgrepStatus?.status === 'skipped' &&
+    /not installed|not executable/i.test(semgrepStatus.detail ?? '')
+  ) {
+    incompleteReasons.push('Semgrep is enabled in configuration but is not installed or not executable in this runner.');
+  }
+  if (context.diff.list.length > 0 && aiStatus.enabled && !completeness.ai) {
+    incompleteReasons.push(`AI advisory analysis was unavailable: ${aiStatus.detail ?? 'provider unavailable'}.`);
+  }
+
   const currentFindings = dedupeCurrentFindings([...deterministicFindings, ...aiFindings]);
   const reconciled = reconcileFindings({
     previous: previousState,
@@ -395,7 +391,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     headSha,
     completeness,
     falsePositiveFingerprints: new Set(config.pull_requests.review.false_positive_fingerprints),
-    now: new Date().toISOString()
+    now: new Date().toISOString(),
+    draft
   });
   const { classified, state } = reconciled;
 
@@ -403,11 +400,21 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   const stillOpen = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
   const checkThreshold = config.pull_requests.review.fail_check_on;
   const checkFails = currentForPolicy.some((item) => meetsSeverity(item.finding.severity, checkThreshold));
-  const checkConclusion = checkFails ? 'failure' : 'success';
+  const hasBlockedReasons = blockedReasons.length > 0;
+  const hasIncompleteReasons = incompleteReasons.length > 0;
+  const outcome: ReviewOutcome = checkFails
+    ? 'failed'
+    : hasBlockedReasons
+      ? 'blocked'
+      : hasIncompleteReasons
+        ? 'incomplete'
+        : 'passed';
+  const checkConclusion: 'success' | 'failure' | 'neutral' =
+    checkFails ? 'failure' : outcome === 'passed' ? 'success' : 'neutral';
 
   const reviewDecisions = config.reactions.review_decisions;
   const legacyPolicy = config.pull_requests.review.policy;
-  const allowApprove =
+  const approvePolicy =
     legacyPolicy === 'approve_when_clean' ||
     reviewDecisions.mode === 'approve_when_clean' ||
     reviewDecisions.approve_when_clean;
@@ -422,10 +429,14 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   const ownPullRequest = isOwnPullRequest(pull, trustedLogin);
   let reviewEvent: 'COMMENT' | 'APPROVE' | 'REQUEST_CHANGES' = 'COMMENT';
   if (stillOpen.length === 0) {
-    if (allowApprove && !ownPullRequest) {
-      reviewEvent = 'APPROVE';
-    } else if (allowApprove && ownPullRequest) {
+    if (approvePolicy && draft) {
+      logger.info('Skipping APPROVE review: draft pull requests are not approved.');
+    } else if (approvePolicy && (hasBlockedReasons || hasIncompleteReasons)) {
+      logger.info(`Skipping APPROVE review: analysis outcome is ${outcome}, not a complete pass.`);
+    } else if (approvePolicy && ownPullRequest) {
       logger.info('Skipping APPROVE review: PRØTOCOL does not approve its own pull requests.');
+    } else if (approvePolicy) {
+      reviewEvent = 'APPROVE';
     }
   } else if (
     requestThreshold !== null &&
@@ -443,7 +454,13 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     (item) => item.finding.severity === 'critical' || item.finding.severity === 'high'
   );
   const reactionOutcome: 'clean' | 'changes_required' | 'warning' =
-    stillOpen.length === 0 ? 'clean' : hasBlockingFindings ? 'changes_required' : 'warning';
+    stillOpen.length === 0
+      ? outcome === 'passed'
+        ? 'clean'
+        : 'warning'
+      : hasBlockingFindings
+        ? 'changes_required'
+        : 'warning';
   const finalReactionSetting =
     reactionOutcome === 'clean'
       ? config.reactions.pull_requests.approved
@@ -484,9 +501,105 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     config,
     aiSummary,
     checkConclusion,
-    skippedSensitive
+    skippedSensitive,
+    outcome,
+    draft,
+    incompleteReasons,
+    blockedReasons,
+    headRepositoryNotes: context.headRepositoryNotes,
+    securitySensitiveChanges: context.securitySensitiveChanges,
+    skippedBinaryFiles: context.skippedBinaryFiles
   };
   let reviewBody = formatReviewSummary({ ...baseSummaryInput, reviewEvent });
+
+  // Revalidate the pull request immediately before any write. A newer commit
+  // or draft-state change makes this analysis stale; never publish stale
+  // results over newer state.
+  let latestPull: PullRequestInfo;
+  try {
+    latestPull = await client.getPullRequest(owner, repo, prNumber);
+  } catch (error) {
+    throw new Error(`Could not revalidate pull request #${prNumber} before publication: ${errorMessage(error)}`);
+  }
+  const latestSnapshot = validatePullSnapshot(latestPull, owner, repo, prNumber);
+  if (!latestSnapshot.ok) {
+    throw new Error(
+      `Pull request #${prNumber} target validation failed before publication: ${latestSnapshot.reason ?? 'invalid pull request metadata'}`
+    );
+  }
+  if (latestPull.head.sha.toLowerCase() !== headSha.toLowerCase()) {
+    logger.info(
+      `Skipping review publication: head SHA changed from ${shortSha(headSha)} to ${shortSha(latestPull.head.sha)} during analysis.`
+    );
+    return {
+      skipped: true,
+      reason: `Pull request head changed from ${shortSha(headSha)} to ${shortSha(latestPull.head.sha)} during analysis; stale review results were not published. A fresh run for the current commit is required.`,
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...(previousState ? { state: previousState } : {}),
+      analysisComplete: false
+    };
+  }
+  if (Boolean(latestPull.draft) !== draft) {
+    logger.info('Skipping review publication: pull request draft status changed during analysis.');
+    return {
+      skipped: true,
+      reason: 'Pull request draft status changed during analysis; stale review results were not published. A fresh run is required.',
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...(previousState ? { state: previousState } : {}),
+      analysisComplete: false
+    };
+  }
+
+  if (reactionsEnabled) {
+    try {
+      const summary = await preparePrSummaryComment({
+        client,
+        owner,
+        repo,
+        prNumber,
+        trustedLogin,
+        headSha,
+        displayEmoji: reactionSettingEmoji(config.reactions.pull_requests.in_progress),
+        run: (previousState?.run ?? 0) + 1
+      });
+      summaryCommentId = summary.commentId;
+      reactionResult.summaryCommentId = summary.commentId;
+      if (summary.htmlUrl) reactionResult.summaryCommentUrl = summary.htmlUrl;
+      if (summary.authorLogin) reactionIdentities.push(summary.authorLogin);
+      try {
+        const sync = await syncCommentReactions({
+          client,
+          owner,
+          repo,
+          commentId: summary.commentId,
+          desiredSetting: config.reactions.pull_requests.in_progress,
+          removePrevious: config.reactions.pull_requests.remove_previous,
+          identities: reactionIdentities,
+          logger
+        });
+        reactionResult.inProgressReaction = sync.applied;
+        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+        if (sync.errors.length > 0) reactionResult.error = sync.errors.join('; ');
+      } catch (error) {
+        reactionResult.error = errorMessage(error);
+        logger.warn(`Could not apply in-progress reaction: ${errorMessage(error)}. The review will continue.`);
+      }
+    } catch (error) {
+      reactionResult.error = errorMessage(error);
+      logger.warn(`Could not create or update the PRØTOCOL PR summary comment: ${errorMessage(error)}. The review will continue without reactions.`);
+    }
+  }
+
   let createdReview;
   try {
     createdReview = await client.createReview(owner, repo, prNumber, {
@@ -537,8 +650,15 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
       conclusion: checkConclusion,
       completed_at: new Date().toISOString(),
       output: {
-        title: openCount === 0 ? 'PRØTOCOL: no actionable findings' : `PRØTOCOL: ${openCount} open finding(s)`,
-        summary: `Reviewed ${shortSha(headSha)}. Open: ${openCount} (critical ${counts.critical}, high ${counts.high}, medium ${counts.medium}, low ${counts.low}). Check threshold: ${checkThreshold}.`
+        title:
+          outcome === 'blocked'
+            ? 'PRØTOCOL: analysis blocked'
+            : outcome === 'incomplete'
+              ? 'PRØTOCOL: analysis incomplete'
+              : openCount === 0
+                ? 'PRØTOCOL: no actionable findings'
+                : `PRØTOCOL: ${openCount} open finding(s)`,
+        summary: `Reviewed ${shortSha(headSha)}. Analysis outcome: ${outcome}${draft ? ' (draft)' : ''}. Open: ${openCount} (critical ${counts.critical}, high ${counts.high}, medium ${counts.medium}, low ${counts.low}). Check threshold: ${checkThreshold}.${outcome === 'blocked' || outcome === 'incomplete' ? ' Analysis was not complete; see the review summary for limits.' : ''}`
       }
     });
   } catch (error) {
@@ -547,6 +667,7 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
 
   if (reactionsEnabled) {
     reactionResult.outcome = reactionOutcome;
+    reactionResult.analysisOutcome = outcome;
     reactionResult.statusEmoji = reactionSettingEmoji(finalReactionSetting);
     if (summaryCommentId !== undefined) {
       const reviewUrl =
@@ -566,6 +687,10 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
             changesRequired: checkConclusion === 'failure' || reviewEvent === 'REQUEST_CHANGES',
             counts: openSeverityCounts,
             openCount,
+            analysisOutcome: outcome,
+            draft,
+            incompleteReasons,
+            blockedReasons,
             ...(reviewUrl ? { reviewUrl } : {})
           })
         );
@@ -606,7 +731,7 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   const newFindings = classified.filter((item) => item.state === 'new' || item.state === 'regression').length;
   const resolvedFindings = classified.filter((item) => item.state === 'resolved').length;
   logger.info(
-    `Review posted: ${openCount} open, ${newFindings} new/regression, ${resolvedFindings} resolved, ${inlineComments.length} inline comment(s), check=${checkConclusion}.`
+    `Review posted: outcome=${outcome}${draft ? ' draft' : ''}, ${openCount} open, ${newFindings} new/regression, ${resolvedFindings} resolved, ${inlineComments.length} inline comment(s), check=${checkConclusion}.`
   );
 
   return {
@@ -621,6 +746,12 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     inlineComments: inlineComments.length,
     aiStatus,
     state,
+    outcome,
+    analysisComplete: outcome === 'passed' || outcome === 'failed',
+    incompleteReasons,
+    blockedReasons,
+    draft,
+    headRepositoryNotes: context.headRepositoryNotes,
     reviewBody,
     ...(createdReview?.html_url ? { reviewUrl: createdReview.html_url } : {}),
     toolStatuses,

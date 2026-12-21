@@ -42,6 +42,11 @@ export interface ReviewContext {
   checks: ExistingCheck[];
   previousState: ReviewState | null;
   skippedSensitive: string[];
+  skippedBinaryFiles: string[];
+  securitySensitiveChanges: string[];
+  incompleteReasons: string[];
+  blockedReasons: string[];
+  headRepositoryNotes: string[];
   treeAvailable: boolean;
 }
 
@@ -195,6 +200,52 @@ function reconstructTextForScanning(file: import('./diff.js').FileDiff): string 
   return lines.join('\n');
 }
 
+const MAX_REPO_PATH_LENGTH = 500;
+const SECURITY_SENSITIVE_PATH = new RegExp(
+  [
+    '^\\.github/workflows/',
+    '^\\.github/actions/',
+    '^\\.github/protocol\\.yml$',
+    '^\\.github/dependabot\\.yml$',
+    '^\\.github/CODEOWNERS$',
+    '^action\\.ya?ml$',
+    '^Dockerfile(?:\\.[^/]+)?$',
+    '^docker-compose\\.ya?ml$',
+    '^package\\.json$',
+    '^package-lock\\.json$',
+    '^npm-shrinkwrap\\.json$',
+    '^pyproject\\.toml$',
+    '^requirements(?:[-_.][^/]*)?\\.txt$',
+    '^go\\.(?:mod|sum)$',
+    '^Cargo\\.(?:toml|lock)$',
+    '^Gemfile(?:\\.lock)?$',
+    '/package\\.json$',
+    '/requirements(?:[-_.][^/]*)?\\.txt$'
+  ].join('|')
+);
+
+function safeChangedPath(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_REPO_PATH_LENGTH) return null;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null;
+  return normalizeRepoPath(value);
+}
+
+function parseRepositoryFullName(value: unknown): { owner: string; repo: string } | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 200) return null;
+  const [owner, repo, ...rest] = trimmed.split('/');
+  if (!owner || !repo || rest.length > 0) return null;
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+  if (owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  return { owner, repo };
+}
+
+function isSecuritySensitivePath(filePath: string): boolean {
+  return SECURITY_SENSITIVE_PATH.test(filePath);
+}
+
 function linkedIssueNumbers(body: string, commitMessages: string[]): number[] {
   const numbers: number[] = [];
   const explicit = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
@@ -238,12 +289,55 @@ export async function retrieveReviewContext(input: {
   logger: Logger;
 }): Promise<ReviewContext> {
   const { client, owner, repo, pull, files, config, logger } = input;
-  const diff = buildDiffIndex(files);
-  const headFullName = pull.head.repo?.full_name ?? `${owner}/${repo}`;
-  const [headOwner, ...headRepoParts] = headFullName.split('/');
-  const headRepo = headRepoParts.join('/');
+  const incompleteReasons: string[] = [];
+  const blockedReasons: string[] = [];
+  const headRepositoryNotes: string[] = [];
+  const skippedBinaryFiles: string[] = [];
+  const safeFiles: PullRequestFile[] = [];
+  let invalidPathCount = 0;
+  for (const file of files) {
+    const safePath = safeChangedPath(file.filename);
+    if (!safePath) {
+      invalidPathCount += 1;
+      continue;
+    }
+    const safePrevious = file.previous_filename ? safeChangedPath(file.previous_filename) : null;
+    if (file.previous_filename && !safePrevious) invalidPathCount += 1;
+    safeFiles.push({
+      ...file,
+      filename: safePath,
+      ...(safePrevious ? { previous_filename: safePrevious } : { previous_filename: undefined })
+    });
+  }
+  if (invalidPathCount > 0) {
+    incompleteReasons.push(
+      `Ignored ${invalidPathCount} changed file path metadata entr${invalidPathCount === 1 ? 'y' : 'ies'} with invalid or unsafe repository paths.`
+    );
+  }
+  const normalizedFiles = safeFiles.map((file) => {
+    if (file.previous_filename === undefined) {
+      const { previous_filename: _ignored, ...rest } = file;
+      return rest;
+    }
+    return file;
+  });
+  const diff = buildDiffIndex(normalizedFiles);
+  const headRepoRef = parseRepositoryFullName(pull.head.repo?.full_name);
+  let headRepoMetadataAvailable = Boolean(headRepoRef);
+  let headOwner = headRepoRef?.owner;
+  let headRepo = headRepoRef?.repo;
   const baseSha = pull.base.sha;
   const headSha = pull.head.sha;
+  if (!headRepoRef) {
+    headRepoMetadataAvailable = false;
+    headRepositoryNotes.push(
+      'The head repository metadata is unavailable; changed lines were reconstructed from the pull request diff when possible.'
+    );
+  }
+  const sourceRepository = headRepoRef ? `${headRepoRef.owner}/${headRepoRef.repo}` : 'unavailable';
+  headRepositoryNotes.unshift(
+    `Pull request source: ${sourceRepository}:${pull.head.ref} at ${headSha}; target: ${owner}/${repo}:${pull.base.ref} at ${baseSha}.`
+  );
   const cache = new Map<string, string | null>();
   let baseTree: RepoTreeEntry[] = [];
   let treeAvailable = false;
@@ -276,33 +370,85 @@ export async function retrieveReviewContext(input: {
   const dependencyManifests: Array<{ path: string; content: string }> = [];
   const skippedSensitive: string[] = [];
   let contentFetches = 0;
+  let contentLimitSkipped = 0;
+  let headFetchFailures = 0;
+  let reconstructedFromPatch = 0;
+  let missingContentFiles = 0;
 
   for (const fileDiff of diff.list) {
     if (fileDiff.status === 'removed') continue;
-    if (contentFetches >= MAX_CHANGED_CONTENT_FILES) break;
     const path = fileDiff.path;
     if (isSensitivePath(path)) skippedSensitive.push(path);
+    const binary = isProbablyBinaryPath(path);
+    if (binary) {
+      skippedBinaryFiles.push(path);
+      continue;
+    }
     let content: string | null = null;
-    if (!isProbablyBinaryPath(path)) {
+    let skippedByLimit = false;
+    if (contentFetches >= MAX_CHANGED_CONTENT_FILES) {
+      contentLimitSkipped += 1;
+      skippedByLimit = true;
+    } else {
       contentFetches += 1;
-      const fetched = await client.getContent(headOwner ?? owner, headRepo || repo, path, headSha).catch((error) => {
-        logger.debug(`Changed file content unavailable for ${path}: ${errorMessage(error)}`);
-        return null;
-      });
-      if (fetched && fetched.text.length <= MAX_CHANGED_FILE_BYTES && !fetched.text.includes('\0')) {
-        content = fetched.text;
+      if (headRepoMetadataAvailable && headOwner && headRepo) {
+        try {
+          const fetched = await client.getContent(headOwner, headRepo, path, headSha);
+          if (!fetched) {
+            headFetchFailures += 1;
+          } else if (fetched.text.length <= MAX_CHANGED_FILE_BYTES && !fetched.text.includes('\0')) {
+            content = fetched.text;
+          }
+        } catch (error) {
+          headFetchFailures += 1;
+          logger.debug(`Head repository content unavailable for ${path}: ${errorMessage(error)}`);
+        }
+      } else {
+        headFetchFailures += 1;
       }
     }
     if (content === null && fileDiff.patch) {
       content = reconstructTextForScanning(fileDiff);
+      reconstructedFromPatch += 1;
     }
     if (content !== null) {
       changedContents.set(path, content);
       if (isDependencyManifestPath(path)) {
         dependencyManifests.push({ path, content });
       }
+    } else if (!skippedByLimit) {
+      missingContentFiles += 1;
     }
   }
+  if (contentLimitSkipped > 0) {
+    incompleteReasons.push(
+      `Changed file content analysis is limited to ${MAX_CHANGED_CONTENT_FILES} files; ${contentLimitSkipped} changed text file(s) were not content-scanned.`
+    );
+  }
+  if (reconstructedFromPatch > 0) {
+    const reason = !headRepoMetadataAvailable || headFetchFailures > 0
+      ? `Head repository content was unavailable for ${reconstructedFromPatch} changed file(s); changed lines were reconstructed from the pull request diff.`
+      : `Content was retrieved from the pull request diff for ${reconstructedFromPatch} changed file(s).`;
+    if (!headRepositoryNotes.includes(reason)) headRepositoryNotes.push(reason);
+  }
+  if (missingContentFiles > 0) {
+    if (!headRepoMetadataAvailable || headFetchFailures > 0) {
+      blockedReasons.push(
+        `Changed file content could not be inspected for ${missingContentFiles} file(s) because the head repository content was unavailable and no diff patch was provided.`
+      );
+    } else {
+      incompleteReasons.push(
+        `Changed file content could not be inspected for ${missingContentFiles} file(s) and no diff patch was available.`
+      );
+    }
+  }
+  if (normalizedFiles.length >= 3000) {
+    incompleteReasons.push('The changed-file list reached the GitHub API page limit and may be truncated.');
+  }
+
+  const securitySensitiveChanges = unique(
+    normalizedFiles.map((file) => file.filename).filter(isSecuritySensitivePath)
+  );
 
   // Repository tree at the base commit. Used for related files and manifests.
   try {
@@ -378,7 +524,7 @@ export async function retrieveReviewContext(input: {
 
   return {
     pull,
-    files,
+    files: normalizedFiles,
     diff,
     changedContents,
     dependencyManifests,
@@ -389,6 +535,11 @@ export async function retrieveReviewContext(input: {
     checks,
     previousState: input.previousState,
     skippedSensitive: unique(skippedSensitive),
+    skippedBinaryFiles: unique(skippedBinaryFiles),
+    securitySensitiveChanges,
+    incompleteReasons,
+    blockedReasons,
+    headRepositoryNotes,
     treeAvailable
   };
 }

@@ -174,6 +174,7 @@ export function reconcileFindings(input: {
   completeness: AnalysisCompleteness;
   falsePositiveFingerprints?: Set<string>;
   now?: string;
+  draft?: boolean;
 }): ReconcileResult {
   const { previous, current, headSha, completeness } = input;
   const falsePositives = input.falsePositiveFingerprints ?? new Set<string>();
@@ -307,7 +308,8 @@ export function reconcileFindings(input: {
       headSha,
       reviewedAt: now,
       run: (previous?.run ?? 0) + 1,
-      findings: capped
+      findings: capped,
+      ...(typeof input.draft === 'boolean' ? { draft: input.draft } : {})
     },
     actionableOpen
   };

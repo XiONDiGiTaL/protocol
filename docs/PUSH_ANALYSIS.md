@@ -11,7 +11,7 @@ The action routes push analysis only when all of these are true:
 - The repository is listed in `push_analysis.repositories`. The default is `XiONDiGiTaL/EmblemWeave` only; other repositories must opt in explicitly.
 - The branch is listed in `push_analysis.branches`. The default is `main`.
 
-Manual `workflow_dispatch` push analysis is rejected. Pull request triggers are unchanged, including the existing fork-PR restrictions; no `pull_request_target` job is added for push analysis.
+Manual `workflow_dispatch` push analysis is rejected. Pull request review uses its separate trusted, API-only `pull_request_target` lane for all pull requests; no `pull_request_target` job is added for push analysis.
 
 ## Workflow installation
 
@@ -85,7 +85,7 @@ Each record is keyed by repository, branch, commit SHA, and analysis version (`p
 - The action uses the GitHub API only. It never checks out the analyzed commit, runs analyzed scripts/builds/tests/dependencies, or modifies repository files.
 - Configuration comes from the pushed commit; invalid configuration throws before any check run write.
 - Secrets and tokens are redacted from logs, prompts, and posted text. Sensitive paths are omitted or masked in AI prompts. AI providers receive only bounded diff/context excerpts and never the GitHub token.
-- Existing fork-PR and `pull_request_target` restrictions are unchanged.
+- Pull request review uses its separate trusted, API-only `pull_request_target` lane for all pull requests; push analysis does not use `pull_request_target` and never checks out or executes the pushed commit.
 
 ## Limitations
 

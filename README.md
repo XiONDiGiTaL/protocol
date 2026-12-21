@@ -56,7 +56,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 
 ### PR Intelligence
 
-- **Automated pull request reviews** — Included. Reviews `opened`, `reopened`, `synchronize`, and `ready_for_review` events on same-repository branches, plus manual `workflow_dispatch` reviews. Unsupported actions are skipped before any write.
+- **Automated pull request reviews** — Included. Reviews `opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, and `review_requested` events for every pull request targeting the repository, regardless of its head repository, fork owner, author, or draft status, plus manual `workflow_dispatch` reviews. Unsupported actions are skipped before any write.
 - **Inline review comments** — Included. Findings are anchored to validated lines in the pull request diff and posted with a summary review and a `PRØTOCOL / Review` check run.
 - **Severity classification** — Included. Findings use `critical`, `high`, `medium`, or `low`, with configurable `minimum_severity`, `fail_check_on`, `request_changes_on`, and review policy.
 - **Security analysis** — Included. Scans added lines for secrets and unsafe code patterns, and queries OSV for vulnerabilities in changed dependency manifests. Semgrep runs when installed (**Optional**).
@@ -133,7 +133,8 @@ Key design points:
 - Reactions are best-effort visual indicators: PRØTOCOL only adds or removes its own reactions, human reactions are untouched, and reaction failures do not block reviews or issue classification.
 - All AI-assisted operations go through one provider manager. Free-only enforcement is always on: paid models and unverified models fail closed, provider quota and model availability are controlled by providers, and static analysis never depends on AI.
 - PR workflows never check out or execute pull request code. The action reads repository data through GitHub APIs.
-- The default workflow trigger is `pull_request` for same-repository branches. See [Workflow installation and GitHub event policy](docs/WORKFLOWS.md) for the optional fork-review lane.
+- The default review templates use an API-only `pull_request_target` lane that never checks out or executes head code. Every pull request is eligible when its base repository is the target repository, including forks, external repositories, first-time contributors, drafts, reopened pull requests, and updated commits. Public repositories need a narrowly scoped Actions event policy; see [Workflow installation and GitHub event policy](docs/WORKFLOWS.md).
+- Review outcomes distinguish `passed`, `failed`, `blocked` (environment or permission limitation), and `incomplete` (analysis limits or unavailable optional tools). `passed` means the checks that actually ran passed; it never means unexecuted tests passed, and PRØTOCOL does not approve merely because processing succeeded.
 
 ## Installation
 
@@ -170,7 +171,7 @@ curl -fsSL https://raw.githubusercontent.com/XiONDiGiTaL/protocol/v1/templates/p
 
 [`templates/protocol.yml`](templates/protocol.yml) sets up:
 
-- review on `pull_request` (`opened`, `reopened`, `synchronize`, `ready_for_review`) and manual review through `workflow_dispatch` (`mode: review`, `pr_number`, optional `force`);
+- review on `pull_request_target` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested`) for every PR targeting this repository, and manual review through `workflow_dispatch` (`mode: review`, `pr_number`, optional `force`);
 - issue classification on `issues.opened` only;
 - repository intelligence on a weekly schedule and manual `workflow_dispatch` (`mode: intelligence`);
 - a step that uploads the intelligence report artifact.
@@ -184,13 +185,13 @@ It uses top-level `permissions: {}` and grants permissions only at job level. It
 | [`templates/protocol-review.yml`](templates/protocol-review.yml) | `.github/workflows/protocol-review.yml` | Calls reusable [`review.yml`](.github/workflows/review.yml) for PR review events and manual reviews. |
 | [`templates/protocol-issues.yml`](templates/protocol-issues.yml) | `.github/workflows/protocol-issues.yml` | Calls reusable [`issues.yml`](.github/workflows/issues.yml) for `issues.opened` only. |
 | [`templates/protocol-intelligence.yml`](templates/protocol-intelligence.yml) | `.github/workflows/protocol-intelligence.yml` | Calls reusable [`intelligence.yml`](.github/workflows/intelligence.yml) on a weekly schedule and manual dispatch. |
-| [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) | `.github/workflows/protocol-review-target.yml` | **Optional** automatic fork PR lane. It uses `pull_request_target` without checkout and requires an explicit Actions event policy. |
+| [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) | `.github/workflows/protocol-review-target.yml` | Explicit `pull_request_target` caller for an Actions event policy scoped to a dedicated workflow filename. Do not use it together with `protocol-review.yml`. |
 
-Automatic `pull_request` reviews cover branches in the same repository. Fork PR workflows receive a read-only token and no secrets, so the template guard skips automatic fork reviews. Maintainers can review a fork PR manually with `workflow_dispatch`; see [Run a manual review](#5-run-a-manual-review).
+All review templates use `pull_request_target` without checkout, so every pull request targeting this repository enters the same review pipeline, including internal branches, personal and organization forks, first-time contributors, contributors without write access, and external head repositories. Eligibility never depends on the head repository. Maintainers can still run a manual review with `workflow_dispatch`; see [Run a manual review](#5-run-a-manual-review).
 
-**Optional: automatic fork reviews**
+**GitHub Actions policy requirement**
 
-GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. If you need automatic reviews on fork PRs with write access and AI secrets, copy [`templates/protocol-review-target.yml`](templates/protocol-review-target.yml) and create a narrowly scoped Actions event policy that allows `pull_request_target` for that one workflow file. The policy steps, REST example, and security requirements are in [docs/WORKFLOWS.md](docs/WORKFLOWS.md). Never add pull request checkout or build steps to that workflow.
+GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026. A repository administrator must create a narrowly scoped Actions event policy that allows `pull_request_target` for the review workflow file (for example `.github/workflows/protocol.yml` or `.github/workflows/protocol-review.yml`). The policy steps, REST example, and security requirements are in [docs/WORKFLOWS.md](docs/WORKFLOWS.md). Never add pull request checkout or build steps to that workflow; PRØTOCOL inspects head content through the GitHub API only.
 
 ### 3. Confirm GitHub Actions permissions
 
@@ -473,7 +474,10 @@ Security is a design requirement of PRØTOCOL. See [SECURITY.md](SECURITY.md) fo
 - **Issue safety:** classification only runs on `issues.opened` and checks the action, issue age, duplicate marker, and local state before writing. PRØTOCOL never backfills, reclassifies, or removes labels from existing issues.
 - **Trusted history markers:** review state is read only from reviews authored by the authenticated login or a bot account. Untrusted reviews cannot overwrite PRØTOCOL history.
 - **External provider considerations:** enabling AI sends selected, bounded repository context and issue text to the configured provider. That provider's data handling and usage policies apply. Disable `pull_requests.ai.enabled` or omit keys if repository content cannot be sent to a third party.
-- **Optional fork-review limitations:** automatic `pull_request_target` reviews require an administrator to explicitly allow the event for the workflow file in GitHub Actions policies. That workflow must never check out PR code, run PR build/test steps, or expose secrets to other steps. If those conditions cannot be met, keep the default block and use manual `workflow_dispatch` reviews. Manual reviews use the default-branch workflow and write token but still do not execute PR code.
+- **Automatic fork-review policy requirement:** automatic `pull_request_target` reviews require an administrator to explicitly allow the event for the workflow file in GitHub Actions policies. That workflow must never check out PR code, run PR build/test steps, or expose secrets to other steps. If those conditions cannot be met, use manual `workflow_dispatch` reviews for fork PRs. Manual reviews use the default-branch workflow and write token but still do not execute PR code.
+- **Destination-based eligibility:** only the fetched pull request's base repository and owner are checked against the target repository. Head repositories, authors, associations, and draft state never restrict eligibility. Base and head SHAs are validated, base configuration is loaded from the base commit, and head content is fetched from the recorded head repository at the exact head SHA (or reconstructed from the diff when unavailable).
+- **Stale-result protection:** PRØTOCOL re-fetches the pull request and revalidates the head SHA, target identity, and draft state after analysis and before any write. If the head changed during processing, it skips all writes so an older analysis cannot overwrite newer results.
+- **Untrusted PR content:** workflow changes, dependency manifests, PRØTOCOL configuration changes, and other security-sensitive files are analyzed as untrusted content and listed in the summary for human attention. Prompt-injection content is kept in delimited untrusted data. Suggested patches are never applied.
 
 Static analysis has limits: heuristic secret and pattern checks can produce false positives and false negatives, Semgrep and OSV depend on upstream rules and data, and AI findings require human validation. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
@@ -579,7 +583,7 @@ Use clear, focused commit messages and the repository's identity conventions. Do
 │   ├── protocol-review.yml           # Reusable review caller
 │   ├── protocol-issues.yml           # Reusable issue caller
 │   ├── protocol-intelligence.yml     # Reusable intelligence caller
-│   └── protocol-review-target.yml    # Optional trusted fork lane
+│   └── protocol-review-target.yml    # Explicit trusted-lane caller for policy-scoped installs
 ├── test/                             # Automated tests and local fake servers
 ├── package.json
 ├── tsconfig.json
@@ -600,7 +604,7 @@ Use clear, focused commit messages and the repository's identity conventions. Do
 - PR Intelligence: deterministic checks, optional free-first AI review, inline comments, check runs, policies, persistent history, deduplication, resolution and regression tracking, and false-positive fingerprints.
 - Issue Intelligence: newly opened issue classification only, existing-label preference, confidence thresholds, optional multi-label and comment support, optional configured label creation, and strict no-escalation guards for existing issues.
 - Repository Intelligence: recurring issue and review patterns, unresolved findings, relationships, regressions, step summary, report file, and artifact upload through templates.
-- Reusable workflows, single-workflow template, optional trusted fork lane, and full documentation.
+- Reusable workflows, single-workflow template, trusted `pull_request_target` lanes for all pull requests, and full documentation.
 - Automated tests (`npm run check`) and live GitHub Actions verification of deterministic PR review, event triggers, issue guards, and intelligence reporting. Live AI provider inference is not verified in this repository because no provider key is stored here.
 
 ### Planned and exploratory — not in v1.0.0

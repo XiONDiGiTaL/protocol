@@ -4,18 +4,24 @@
 # .github/protocol.yml (from .github/protocol.yml in the PRØTOCOL repository
 # or docs/CONFIGURATION.md) into your repository.
 #
-# This workflow uses pull_request, issues.opened, schedule, workflow_dispatch and
-# push. It never checks out or executes repository code. Automatic PR reviews
-# apply to branches in this repository; for fork PRs use a maintainer
-# workflow_dispatch review or see templates/protocol-review-target.yml.
+# This workflow uses pull_request_target for reviews, plus issues.opened,
+# schedule, workflow_dispatch and push. It never checks out or executes
+# repository code. Every pull request targeting this repository is eligible
+# for review, regardless of its source repository, fork owner, author, or
+# draft status. Eligibility is based on the pull request's base repository.
 # The action reads the base commit's configuration for PRs and the pushed
-# commit's configuration for push analysis. Never add actions/checkout to this
-# workflow.
+# commit's configuration for push analysis. Never add actions/checkout to the
+# review job.
+#
+# GitHub public repositories block pull_request_target by default since
+# December 2, 2026. A repository administrator must allow this workflow path
+# with a narrowly scoped Actions event policy:
+# https://docs.github.com/actions/how-tos/administer/control-workflow-execution
 name: PRØTOCOL
 
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
   push:
     branches: [main]
   issues:
@@ -49,9 +55,12 @@ concurrency:
 jobs:
   review:
     if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'pull_request_target' ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.mode == 'review' && github.event.inputs.pr_number != '')
     runs-on: ubuntu-latest
+    concurrency:
+      group: protocol-review-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write
@@ -117,7 +126,7 @@ jobs:
 
       - name: Upload report artifact
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: protocol-intelligence-report
           path: .protocol-state/protocol-report.md

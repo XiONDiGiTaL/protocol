@@ -103,12 +103,15 @@ export interface ReviewStateFinding {
   classification?: FindingClassification;
 }
 
+export type ReviewOutcome = 'passed' | 'failed' | 'blocked' | 'incomplete';
+
 export interface ReviewState {
   version: 1;
   headSha: string;
   reviewedAt: string;
   run: number;
   findings: ReviewStateFinding[];
+  draft?: boolean;
 }
 
 export interface PushAnalysisState {
@@ -166,6 +169,12 @@ export interface RepositoryInfo {
   private: boolean;
 }
 
+export interface PullRequestRepositoryRef {
+  full_name: string | null;
+  owner?: { login?: string } | null;
+  id?: number;
+}
+
 export interface PullRequestInfo {
   number: number;
   title: string;
@@ -173,8 +182,8 @@ export interface PullRequestInfo {
   state: string;
   draft: boolean;
   user: { login: string } | null;
-  base: { ref: string; sha: string; repo: { full_name: string } | null };
-  head: { ref: string; sha: string; repo: { full_name: string } | null };
+  base: { ref: string; sha: string; repo: PullRequestRepositoryRef | null };
+  head: { ref: string; sha: string; repo: PullRequestRepositoryRef | null };
   html_url: string;
   changed_files?: number;
   additions?: number;

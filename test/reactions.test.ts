@@ -197,13 +197,13 @@ test('clean review creates a summary comment with in-progress eyes, then replace
   const summaryPath = path.join(stateDir, 'summary.md');
   const ghServer = await startFakeGitHub((gh) => {
     seedRepo(gh, reviewConfig());
-    addPullWithContent(gh, 1, 'head-clean-1', 'src/clean.ts', CLEAN);
+    addPullWithContent(gh, 1, '7057b7962c60a9401d2008233576bbd6958b8db6', 'src/clean.ts', CLEAN);
   });
   try {
     const result = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 1, 'head-clean-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 1, '7057b7962c60a9401d2008233576bbd6958b8db6', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(result.ok, true);
@@ -242,7 +242,7 @@ test('clean review creates a summary comment with in-progress eyes, then replace
     const repeated = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 1, 'head-clean-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 1, '7057b7962c60a9401d2008233576bbd6958b8db6', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(repeated.skipped, true);
@@ -267,14 +267,14 @@ test('blocking findings use the denied reaction and warning-only findings use th
   const summaryPath = path.join(stateDir, 'summary.md');
   const ghServer = await startFakeGitHub((gh) => {
     seedRepo(gh, reviewConfig());
-    addPullWithContent(gh, 2, 'head-high-1', 'src/eval.ts', HIGH_FINDING);
-    addPullWithContent(gh, 3, 'head-warning-1', 'src/warn.ts', WARNING_FINDING);
+    addPullWithContent(gh, 2, '474b188182f4780d1f7e882a72adcfff0b1ccad0', 'src/eval.ts', HIGH_FINDING);
+    addPullWithContent(gh, 3, '80eaa206e78cc2aa8e40ac9bf4b3162832d1b66a', 'src/warn.ts', WARNING_FINDING);
   });
   try {
     const denied = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 2, 'head-high-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 2, '474b188182f4780d1f7e882a72adcfff0b1ccad0', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(denied.review);
@@ -294,7 +294,7 @@ test('blocking findings use the denied reaction and warning-only findings use th
     const warning = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 3, 'head-warning-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 3, '80eaa206e78cc2aa8e40ac9bf4b3162832d1b66a', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(warning.review);
@@ -322,13 +322,13 @@ test('new commits reuse the summary comment, replace outdated reactions, preserv
   const summaryPath = path.join(stateDir, 'summary.md');
   const ghServer = await startFakeGitHub((gh) => {
     seedRepo(gh, reviewConfig());
-    addPullWithContent(gh, 4, 'head-update-1', 'src/app.ts', CLEAN);
+    addPullWithContent(gh, 4, '25c25b2a59496ab3130e545dde379d194750e7d2', 'src/app.ts', CLEAN);
   });
   try {
     const first = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 4, 'head-update-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 4, '25c25b2a59496ab3130e545dde379d194750e7d2', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(first.review?.reactions?.outcome, 'clean');
@@ -340,11 +340,11 @@ test('new commits reuse the summary comment, replace outdated reactions, preserv
     const humanEyes = ghServer.gh.addIssueCommentReaction(summary.id, 'eyes', { login: 'human-reviewer', type: 'User' });
 
     // A new commit introduces a blocking finding. The old completion reaction must not remain.
-    addPullWithContent(ghServer.gh, 4, 'head-update-2', 'src/app.ts', HIGH_FINDING);
+    addPullWithContent(ghServer.gh, 4, 'dd3abccf56c9bbd1e5f8552b7fe4e03a09a63310', 'src/app.ts', HIGH_FINDING);
     const second = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('synchronize', 4, 'head-update-2', ghServer.gh.mainSha),
+      eventPayload: pullPayload('synchronize', 4, 'dd3abccf56c9bbd1e5f8552b7fe4e03a09a63310', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(second.review);
@@ -362,11 +362,11 @@ test('new commits reuse the summary comment, replace outdated reactions, preserv
     assert.equal(ghServer.gh.reviews.get(4)?.length, 2);
 
     // A later commit resolves the finding and refreshes the reaction again.
-    addPullWithContent(ghServer.gh, 4, 'head-update-3', 'src/app.ts', CLEAN);
+    addPullWithContent(ghServer.gh, 4, 'd71a61c5d09e43436d55cb5bfcc7bfd99dc82818', 'src/app.ts', CLEAN);
     const third = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('synchronize', 4, 'head-update-3', ghServer.gh.mainSha),
+      eventPayload: pullPayload('synchronize', 4, 'd71a61c5d09e43436d55cb5bfcc7bfd99dc82818', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(third.review);
@@ -400,14 +400,14 @@ test('review decisions are separate from reactions, support approve and request 
         approveWhenClean: true
       })
     );
-    addPullWithContent(gh, 10, 'head-approve-1', 'src/clean.ts', CLEAN);
-    addPullWithContent(gh, 11, 'head-self-1', 'src/clean.ts', CLEAN, { user: 'github-actions[bot]' });
+    addPullWithContent(gh, 10, '1ff0a1f36ef926bcc16560e1e8872f740480fe99', 'src/clean.ts', CLEAN);
+    addPullWithContent(gh, 11, '243f0533257416f84058a3b74ad34a6dea99c6d2', 'src/clean.ts', CLEAN, { user: 'github-actions[bot]' });
   });
   try {
     const approved = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 10, 'head-approve-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 10, '1ff0a1f36ef926bcc16560e1e8872f740480fe99', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(approved.review);
@@ -420,7 +420,7 @@ test('review decisions are separate from reactions, support approve and request 
     const forced = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath, { INPUT_FORCE: 'true' }),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 10, 'head-approve-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 10, '1ff0a1f36ef926bcc16560e1e8872f740480fe99', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(forced.review);
@@ -432,7 +432,7 @@ test('review decisions are separate from reactions, support approve and request 
     const self = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 11, 'head-self-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 11, '243f0533257416f84058a3b74ad34a6dea99c6d2', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.ok(self.review);
@@ -446,12 +446,12 @@ test('review decisions are separate from reactions, support approve and request 
       '.github/protocol.yml',
       reviewConfig({ requestChangesOnHigh: true })
     );
-    addPullWithContent(ghServer.gh, 12, 'head-high-1', 'src/eval.ts', HIGH_FINDING);
-    addPullWithContent(ghServer.gh, 13, 'head-warning-1', 'src/warn.ts', WARNING_FINDING);
+    addPullWithContent(ghServer.gh, 12, '474b188182f4780d1f7e882a72adcfff0b1ccad0', 'src/eval.ts', HIGH_FINDING);
+    addPullWithContent(ghServer.gh, 13, '80eaa206e78cc2aa8e40ac9bf4b3162832d1b66a', 'src/warn.ts', WARNING_FINDING);
     const changes = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 12, 'head-high-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 12, '474b188182f4780d1f7e882a72adcfff0b1ccad0', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(changes.review?.reviewEvent, 'REQUEST_CHANGES');
@@ -462,7 +462,7 @@ test('review decisions are separate from reactions, support approve and request 
     const forcedChanges = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath, { INPUT_FORCE: 'true' }),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 12, 'head-high-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 12, '474b188182f4780d1f7e882a72adcfff0b1ccad0', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(forcedChanges.review?.reviewEvent, 'COMMENT');
@@ -472,7 +472,7 @@ test('review decisions are separate from reactions, support approve and request 
     const warning = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 13, 'head-warning-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 13, '80eaa206e78cc2aa8e40ac9bf4b3162832d1b66a', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(warning.review?.reviewEvent, 'COMMENT', 'medium finding does not meet the high-severity request-changes gate');
@@ -488,21 +488,21 @@ test('reaction failures do not prevent the review or check from completing', asy
   const summaryPath = path.join(stateDir, 'summary.md');
   const ghServer = await startFakeGitHub((gh) => {
     seedRepo(gh, reviewConfig());
-    addPullWithContent(gh, 20, 'head-failure-1', 'src/eval.ts', HIGH_FINDING);
+    addPullWithContent(gh, 20, 'eec3022ecaf5c39bba51cf2da9b7e0be8caa8692', 'src/eval.ts', HIGH_FINDING);
     gh.failReactionsStatus = 500;
   });
   try {
     const result = await runAction({
       env: envFor(ghServer.gh, stateDir, outputPath, summaryPath),
       eventName: 'pull_request_target',
-      eventPayload: pullPayload('opened', 20, 'head-failure-1', ghServer.gh.mainSha),
+      eventPayload: pullPayload('opened', 20, 'eec3022ecaf5c39bba51cf2da9b7e0be8caa8692', ghServer.gh.mainSha),
       sleepFn: async () => {}
     });
     assert.equal(result.ok, true);
     assert.equal(result.skipped, false);
     assert.ok(result.review);
     assert.equal(ghServer.gh.reviews.get(20)?.length, 1);
-    assert.ok((ghServer.gh.checkRuns.get('head-failure-1') ?? []).some((check) => check.name === 'PRØTOCOL / Review'));
+    assert.ok((ghServer.gh.checkRuns.get('eec3022ecaf5c39bba51cf2da9b7e0be8caa8692') ?? []).some((check) => check.name === 'PRØTOCOL / Review'));
     assert.equal(result.review.reactions?.outcome, 'changes_required');
     assert.equal(result.review.reactions?.summaryCommentUpdated, true);
     assert.match(result.review.reactions?.error ?? '', /Reaction service unavailable/);

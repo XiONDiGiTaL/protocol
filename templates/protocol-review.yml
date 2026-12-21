@@ -2,15 +2,19 @@
 # Copy to .github/workflows/protocol-review.yml.
 #
 # The reusable workflow runs XiONDiGiTaL/protocol@v1 directly. It does not
-# check out pull request code. Automatic reviews cover branches in this
-# repository; maintainers can review fork PRs via workflow_dispatch. For
-# automatic fork PR reviews in public repositories, see
-# templates/protocol-review-target.yml.
+# check out or execute pull request code. Every pull request targeting this
+# repository is eligible, including forks, external repositories, first-time
+# contributors, drafts, reopened pull requests, and updated commits.
+#
+# GitHub public repositories block pull_request_target by default since
+# December 2, 2026. A repository administrator must allow this workflow path
+# with a narrowly scoped Actions event policy:
+# https://docs.github.com/actions/how-tos/administer/control-workflow-execution
 name: PRØTOCOL Review
 
 on:
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -28,8 +32,11 @@ permissions: {}
 jobs:
   protocol:
     if: >-
-      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) ||
+      github.event_name == 'pull_request_target' ||
       (github.event_name == 'workflow_dispatch' && github.event.inputs.pr_number != '')
+    concurrency:
+      group: protocol-review-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write

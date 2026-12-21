@@ -59,8 +59,10 @@ outputs:
     description: 'Branch analyzed in push mode.'
   push_commit_sha:
     description: 'Resulting commit SHA analyzed in push mode.'
+  analysis_outcome:
+    description: 'Review outcome: passed, failed, blocked, incomplete, or skipped. Passed means all configured checks ran and passed; it is not an approval.'
   analysis_complete:
-    description: 'true when push analysis covered the complete range, files, and configured stages; otherwise false.'
+    description: 'true when analysis covered the complete range, files, and configured stages (passed or failed); false for blocked, incomplete, or skipped analysis.'
   check_run_id:
     description: 'GitHub check run ID for push analysis when created or updated.'
   check_run_url:

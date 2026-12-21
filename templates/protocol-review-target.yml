@@ -1,8 +1,13 @@
-# PRØTOCOL — optional automatic review for fork pull requests.
+# PRØTOCOL — explicit pull_request_target review caller.
 #
-# Copy to .github/workflows/protocol-review-target.yml ONLY if you need
-# automatic PRØTOCOL reviews (with write access and AI secrets) on pull requests
-# from forks in a public repository.
+# Copy this file to .github/workflows/protocol-review-target.yml when you want
+# an Actions event policy scoped to a dedicated workflow filename. Do not copy
+# it together with templates/protocol-review.yml; both review the same events.
+#
+# The workflow never checks out or executes pull request code. The action runs
+# from the trusted pinned action revision and loads configuration from the base
+# commit. Every pull request targeting this repository is eligible, regardless
+# of its head repository, author, or draft status.
 #
 # Since December 2, 2026, GitHub blocks pull_request_target by default in public
 # repositories. A repository administrator must explicitly allow it with a
@@ -17,19 +22,22 @@
 #   "rules": [{ "type": "restrict_action_events", "parameters": { "allowed_events": ["pull_request_target"] } }]
 # }
 #
-# SECURITY: this workflow does NOT check out or execute pull request code. The
-# action runs from the pinned tag and loads configuration from the base commit.
-# Never add actions/checkout for the pull request head to this workflow.
+# SECURITY: never add actions/checkout for the pull request head to this
+# workflow. The review uses read-only API inspection plus the scoped write
+# permissions needed for reviews, comments, reactions, and check runs.
 name: PRØTOCOL Review (Trusted Fork Lane)
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
 
 permissions: {}
 
 jobs:
   protocol:
+    concurrency:
+      group: protocol-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write

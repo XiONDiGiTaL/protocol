@@ -1,11 +1,12 @@
 name: PRØTOCOL Self Review
 
 on:
-  # pull_request works in public repositories without an Actions event-policy
-  # exception. Automatic reviews cover branches in this repository; maintainers
-  # can review a fork PR by running this workflow manually with its PR number.
-  pull_request:
-    types: [opened, reopened, synchronize, ready_for_review]
+  # API-only review lane. The workflow never checks out or executes head code.
+  # Every pull request targeting this repository is eligible regardless of its
+  # head repository. Public repositories need a narrowly scoped Actions event
+  # policy for pull_request_target since December 2, 2026.
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, review_requested]
   workflow_dispatch:
     inputs:
       pr_number:
@@ -22,6 +23,12 @@ permissions: {}
 
 jobs:
   review:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'workflow_dispatch' && github.event.inputs.pr_number != '')
+    concurrency:
+      group: protocol-self-review-${{ github.event.pull_request.number || github.event.inputs.pr_number }}
+      cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write

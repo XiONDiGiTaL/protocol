@@ -11,6 +11,7 @@ import {
   type ReviewState,
   type ReviewStateFinding,
   type Severity,
+  type ReviewOutcome,
   type AIStatus,
   type ToolStatus
 } from './types.js';
@@ -142,7 +143,8 @@ export function parseStateMarker(body: string): ReviewState | null {
       headSha: parsed.headSha,
       reviewedAt: parsed.reviewedAt,
       run: typeof parsed.run === 'number' && Number.isInteger(parsed.run) ? parsed.run : 1,
-      findings
+      findings,
+      ...(typeof parsed.draft === 'boolean' ? { draft: parsed.draft } : {})
     };
   } catch {
     return null;
@@ -247,7 +249,7 @@ function checkEmoji(conclusion: string | null): string {
 }
 
 function describeStatus(status: ToolStatus): string {
-  const detail = status.detail ? ` — ${status.detail}` : '';
+  const detail = status.detail ? ` — ${sanitizeModelText(status.detail, 300)}` : '';
   return `\`${status.name}\`: ${status.status}${detail}`;
 }
 
@@ -293,6 +295,13 @@ export function formatReviewSummary(input: {
   reviewEvent: string;
   checkConclusion: string;
   skippedSensitive: string[];
+  outcome?: ReviewOutcome;
+  draft?: boolean;
+  incompleteReasons?: string[];
+  blockedReasons?: string[];
+  headRepositoryNotes?: string[];
+  securitySensitiveChanges?: string[];
+  skippedBinaryFiles?: string[];
 }): string {
   const { classified, state, headSha, config } = input;
   const open = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
@@ -310,12 +319,32 @@ export function formatReviewSummary(input: {
   lines.push('## PRØTOCOL Review');
   lines.push('');
   lines.push(`**Reviewed commit:** \`${shortSha(headSha)}\` · **Review run:** ${state.run}`);
+  if (input.outcome || input.draft) {
+    const meta: string[] = [];
+    if (input.outcome) meta.push(`**Analysis outcome:** \`${input.outcome}\``);
+    if (input.draft) meta.push('**Pull request state:** Draft');
+    lines.push(meta.join(' · '));
+  }
+  const outcomeLabel =
+    input.outcome === 'blocked'
+      ? 'Analysis blocked; results are limited'
+      : input.outcome === 'incomplete'
+        ? 'Analysis incomplete; results are limited'
+        : open.length === 0
+          ? 'No actionable findings detected'
+          : `${open.length} open finding(s)`;
   lines.push(
-    `**Outcome:** ${open.length === 0 ? 'No actionable findings detected' : `${open.length} open finding(s)`} · Review event: \`${input.reviewEvent}\` · Check: \`${input.checkConclusion}\``
+    `**Outcome:** ${outcomeLabel} · Review event: \`${input.reviewEvent}\` · Check: \`${input.checkConclusion}\``
   );
   if (open.length === 0) {
     lines.push('');
-    lines.push('No actionable issues were identified in this review. This does not guarantee that the code is bug-free.');
+    if (input.outcome === 'blocked') {
+      lines.push('Analysis was blocked before all checks could run. No conclusion should be drawn about files or checks that could not be inspected.');
+    } else if (input.outcome === 'incomplete') {
+      lines.push('Analysis was incomplete. No conclusion should be drawn about files, tools, or AI checks that could not run.');
+    } else {
+      lines.push('No actionable issues were identified in this review. This does not guarantee that the code is bug-free.');
+    }
   }
   lines.push('');
   lines.push('Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.');
@@ -398,11 +427,47 @@ export function formatReviewSummary(input: {
   if (input.skippedSensitive.length > 0) {
     lines.push(`- Sensitive file content was omitted from the AI prompt: ${input.skippedSensitive.slice(0, 10).map((path) => `\`${sanitizeModelText(path, 120)}\``).join(', ')}${input.skippedSensitive.length > 10 ? ', …' : ''}`);
   }
+  for (const note of (input.headRepositoryNotes ?? []).slice(0, 10)) {
+    lines.push(`- ${sanitizeModelText(note, 300)}`);
+  }
   lines.push('');
+
+  if ((input.incompleteReasons?.length ?? 0) > 0 || (input.blockedReasons?.length ?? 0) > 0) {
+    lines.push('### Analysis completeness');
+    lines.push('');
+    lines.push(`- Analysis outcome: \`${input.outcome ?? (input.blockedReasons?.length ? 'blocked' : 'incomplete')}\``);
+    for (const reason of [...(input.blockedReasons ?? []), ...(input.incompleteReasons ?? [])].slice(0, 20)) {
+      lines.push(`- ${sanitizeModelText(reason, 300)}`);
+    }
+    lines.push('');
+  }
+
+  if ((input.securitySensitiveChanges?.length ?? 0) > 0) {
+    lines.push('### Security-sensitive changes');
+    lines.push('');
+    for (const changedPath of input.securitySensitiveChanges!.slice(0, 20)) {
+      lines.push(`- \`${sanitizeModelText(changedPath, 200)}\``);
+    }
+    if (input.securitySensitiveChanges!.length > 20) {
+      lines.push(`- …and ${input.securitySensitiveChanges!.length - 20} more security-sensitive file(s).`);
+    }
+    lines.push('');
+  }
+
+  if ((input.skippedBinaryFiles?.length ?? 0) > 0) {
+    lines.push('### Binary files');
+    lines.push('');
+    lines.push(`- Binary files are listed but not content-scanned: ${input.skippedBinaryFiles!.slice(0, 10).map((filePath) => `\`${sanitizeModelText(filePath, 120)}\``).join(', ')}${input.skippedBinaryFiles!.length > 10 ? ', …' : ''}`);
+    lines.push('');
+  }
 
   lines.push('### Areas needing human attention');
   lines.push('');
   const attention: string[] = [];
+  if (input.draft) attention.push('Draft pull request: review is advisory and approval is withheld until the pull request is marked ready for review.');
+  if (input.outcome === 'blocked') attention.push('Analysis was blocked by an environmental or permission limitation; review results are limited to the checks that could run.');
+  else if (input.outcome === 'incomplete') attention.push('Analysis was incomplete; review results cover only the checks and files that could be inspected.');
+  if ((input.securitySensitiveChanges?.length ?? 0) > 0) attention.push(`${input.securitySensitiveChanges!.length} security-sensitive file(s) changed; review them before merge.`);
   const critical = open.filter((item) => item.finding.severity === 'critical').length;
   const high = open.filter((item) => item.finding.severity === 'high').length;
   if (critical > 0) attention.push(`${critical} critical finding(s) require attention before merge.`);
@@ -437,6 +502,10 @@ export function formatPrSummaryComment(input: {
   counts?: Record<Severity, number>;
   openCount?: number;
   reviewUrl?: string;
+  analysisOutcome?: ReviewOutcome;
+  draft?: boolean;
+  incompleteReasons?: string[];
+  blockedReasons?: string[];
 }): string {
   const lines: string[] = [];
   const emoji = input.emoji;
@@ -453,14 +522,18 @@ export function formatPrSummaryComment(input: {
   }
 
   const title =
-    input.status === 'clean'
-      ? 'No actionable findings detected'
-      : input.status === 'warning'
-        ? 'Warnings only'
-        : input.changesRequired
-          ? 'Changes required'
-          : 'Changes recommended';
-  lines.push(`## ${emoji} PRØTOCOL Review — ${title}`, '');
+    input.analysisOutcome === 'blocked'
+      ? 'Analysis blocked'
+      : input.analysisOutcome === 'incomplete'
+        ? 'Analysis incomplete'
+        : input.status === 'clean'
+          ? 'No actionable findings detected'
+          : input.status === 'warning'
+            ? 'Warnings only'
+            : input.changesRequired
+              ? 'Changes required'
+              : 'Changes recommended';
+  lines.push(`## ${emoji} PRØTOCOL Review — ${title}${input.draft ? ' (draft)' : ''}`, '');
   const meta: string[] = [];
   if (input.headSha) meta.push(`**Reviewed commit:** \`${shortSha(input.headSha)}\``);
   if (input.run) meta.push(`**Review run:** ${input.run}`);
@@ -473,7 +546,25 @@ export function formatPrSummaryComment(input: {
       ? `[detailed review and inline findings](${input.reviewUrl})`
       : 'PRØTOCOL review on this pull request';
 
-  if (input.status === 'clean') {
+  if (input.draft) {
+    lines.push(
+      'This pull request is a draft. Review results are advisory, and approval is withheld until the pull request is marked ready for review.',
+      ''
+    );
+  }
+  if (input.analysisOutcome === 'blocked' || input.analysisOutcome === 'incomplete') {
+    const reasons = [...(input.blockedReasons ?? []), ...(input.incompleteReasons ?? [])]
+      .slice(0, 5)
+      .map((reason) => `- ${sanitizeModelText(reason, 240)}`);
+    lines.push(
+      input.analysisOutcome === 'blocked'
+        ? 'PRØTOCOL could not complete all configured checks because of an environmental or permission limitation. These results only reflect the checks that actually ran.'
+        : 'PRØTOCOL could not inspect every configured input. These results only reflect the checks that actually ran and should not be treated as a clean pass.',
+      '',
+      ...(reasons.length > 0 ? [...reasons, ''] : [])
+    );
+  }
+  if (input.status === 'clean' && input.analysisOutcome !== 'blocked' && input.analysisOutcome !== 'incomplete') {
     lines.push(
       'No actionable issues were identified in this review. This review does not guarantee that the code is bug-free.',
       ''
@@ -483,7 +574,7 @@ export function formatPrSummaryComment(input: {
       `Changes are ${input.changesRequired ? 'required' : 'recommended'} before merge. Findings are classified by severity below. See the ${reviewLink} for details.`,
       ''
     );
-  } else {
+  } else if (input.analysisOutcome !== 'blocked' && input.analysisOutcome !== 'incomplete') {
     lines.push(
       'Only lower-severity concerns or non-blocking recommendations were identified. No critical or high-severity blocking defects were detected by the review. See the ' +
         reviewLink +

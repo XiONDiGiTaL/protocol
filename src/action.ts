@@ -1,8 +1,14 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import type { ProtocolConfig } from './config.js';
 import { ConfigError, defaultConfig, parseConfigText, validateConfig } from './config.js';
-import { GitHubClient } from './github.js';
+import { GitHubApiError, GitHubClient } from './github.js';
 import { normalizeRepoPath } from './diff.js';
+import {
+  SUPPORTED_PULL_ACTIONS,
+  validatePullEventEnvelope,
+  validatePullSnapshot,
+  type PullEventEnvelope
+} from './pull.js';
 import { Logger } from './logger.js';
 import { runReview } from './review.js';
 import { runPush } from './push.js';
@@ -10,6 +16,7 @@ import { runIssueIntelligence } from './issues.js';
 import { runRepositoryIntelligence } from './intelligence.js';
 import { AIProviderManager, describeAIStatus } from './ai/provider.js';
 import type { ProcessRunner } from './static/semgrep.js';
+import type { PullRequestInfo } from './types.js';
 import {
   errorMessage,
   parseBoolean,
@@ -168,8 +175,12 @@ function appendSummary(path: string | undefined, markdown: string): void {
   }
 }
 
-function pullNumberFrom(payload: Record<string, unknown>, fallback?: number): number | undefined {
-  if (fallback !== undefined) return fallback;
+function pullNumberFrom(
+  payload: Record<string, unknown>,
+  fallback: number | undefined,
+  eventName: string
+): number | undefined {
+  if (eventName === 'workflow_dispatch' && fallback !== undefined) return fallback;
   const pull = payload.pull_request;
   if (pull && typeof pull === 'object' && typeof (pull as Record<string, unknown>).number === 'number') {
     return (pull as Record<string, unknown>).number as number;
@@ -244,17 +255,36 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   let prNumber: number | undefined;
   let issueNumber: number | undefined;
   let pushInfo: PushEventInfo = { branch: '', before: '', after: '', forced: false, deleted: false, initial: false, valid: false };
+  let pullEvent: PullEventEnvelope | undefined;
 
   const isPullEvent = eventName === 'pull_request' || eventName === 'pull_request_target';
-  const supportedPullActions = new Set(['opened', 'reopened', 'synchronize', 'ready_for_review']);
+  const supportedPullActions = new Set<string>(SUPPORTED_PULL_ACTIONS);
 
   if (requestedMode === 'review') {
-    planned = 'review';
-    prNumber = pullNumberFrom(payload, inputs.prNumber);
-    if (prNumber === undefined) {
-      if (eventName === 'workflow_dispatch' && !inputs.prNumber) skipReason = 'pr_number is required for a manual review.';
-      else skipReason = 'No pull request number was found in the event or inputs.';
+    if (!['pull_request', 'pull_request_target', 'workflow_dispatch'].includes(eventName)) {
       planned = 'skip';
+      skipReason = 'Review mode requires a pull_request, pull_request_target, or workflow_dispatch event.';
+    } else {
+      planned = 'review';
+      prNumber = pullNumberFrom(payload, inputs.prNumber, eventName);
+      if (prNumber === undefined) {
+        if (eventName === 'workflow_dispatch' && !inputs.prNumber) skipReason = 'pr_number is required for a manual review.';
+        else skipReason = 'No pull request number was found in the event or inputs.';
+        planned = 'skip';
+      } else if (isPullEvent) {
+        const envelope = validatePullEventEnvelope({
+          payload,
+          owner: repository.owner,
+          repo: repository.repo
+        });
+        if (!envelope.ok || envelope.prNumber === undefined) {
+          planned = 'skip';
+          skipReason = envelope.reason ?? 'Pull request event payload was not valid.';
+        } else {
+          pullEvent = envelope;
+          prNumber = envelope.prNumber;
+        }
+      }
     }
   } else if (requestedMode === 'intelligence') {
     planned = 'intelligence';
@@ -287,15 +317,22 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     }
   } else if (isPullEvent) {
     if (supportedPullActions.has(action)) {
-      planned = 'review';
-      prNumber = pullNumberFrom(payload, inputs.prNumber);
-      if (prNumber === undefined) {
+      const envelope = validatePullEventEnvelope({
+        payload,
+        owner: repository.owner,
+        repo: repository.repo
+      });
+      if (!envelope.ok || envelope.prNumber === undefined) {
         planned = 'skip';
-        skipReason = 'Pull request payload did not contain a number.';
+        skipReason = envelope.reason ?? 'Pull request event payload was not valid.';
+      } else {
+        planned = 'review';
+        pullEvent = envelope;
+        prNumber = envelope.prNumber;
       }
     } else {
       planned = 'skip';
-      skipReason = `Pull request action "${action || 'unknown'}" is not supported. Supported actions: opened, reopened, synchronize, ready_for_review.`;
+      skipReason = `Pull request action "${action || 'unknown'}" is not supported. Supported actions: ${SUPPORTED_PULL_ACTIONS.join(', ')}.`;
     }
   } else if (eventName === 'issues') {
     if (action === 'opened') {
@@ -359,22 +396,43 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   });
 
   let configRef = '';
-  let pullForConfig: Awaited<ReturnType<GitHubClient['getPullRequest']>> | null = null;
+  let validatedPull: PullRequestInfo | undefined;
   if (planned === 'review') {
     if (prNumber === undefined) throw new Error('Internal error: missing pull request number.');
-    if (isPullEvent) {
-      const pull = payload.pull_request;
-      const base = pull && typeof pull === 'object' ? (pull as Record<string, unknown>).base : undefined;
-      const baseSha = base && typeof base === 'object' ? (base as Record<string, unknown>).sha : undefined;
-      if (typeof baseSha === 'string' && baseSha) configRef = baseSha;
-    }
-    if (!configRef) {
-      pullForConfig = await client.getPullRequest(repository.owner, repository.repo, prNumber);
-      configRef = pullForConfig.base.sha;
-      if (pullForConfig.head.sha) {
-        logger.debug(`Manual review target ${shortSha(pullForConfig.head.sha)} on base ${shortSha(configRef)}.`);
+    try {
+      validatedPull = await client.getPullRequest(repository.owner, repository.repo, prNumber);
+    } catch (error) {
+      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) {
+        const reason = `Could not retrieve pull request #${prNumber} from ${repository.owner}/${repository.repo}: ${errorMessage(error)}`;
+        logger.info(`Skipping: ${reason}`);
+        return { ok: true, mode: 'skip', skipped: true, reason };
       }
+      throw error;
     }
+    const snapshot = validatePullSnapshot(validatedPull, repository.owner, repository.repo, prNumber);
+    if (!snapshot.ok) {
+      const reason = `Pull request #${prNumber} is not eligible for ${repository.owner}/${repository.repo}: ${snapshot.reason ?? 'target validation failed'}`;
+      logger.info(`Skipping: ${reason}`);
+      return { ok: true, mode: 'skip', skipped: true, reason };
+    }
+    if (
+      pullEvent?.expectedHeadSha &&
+      validatedPull.head.sha.toLowerCase() !== pullEvent.expectedHeadSha.toLowerCase()
+    ) {
+      const reason = `Event head SHA ${shortSha(pullEvent.expectedHeadSha)} is no longer the current head ${shortSha(validatedPull.head.sha)} of pull request #${prNumber}; a newer event will review the current commit.`;
+      logger.info(`Skipping: ${reason}`);
+      return { ok: true, mode: 'skip', skipped: true, reason };
+    }
+    configRef = validatedPull.base.sha;
+    if (
+      pullEvent?.expectedBaseSha &&
+      validatedPull.base.sha.toLowerCase() !== pullEvent.expectedBaseSha.toLowerCase()
+    ) {
+      logger.debug(
+        `Base branch moved from ${shortSha(pullEvent.expectedBaseSha)} to ${shortSha(validatedPull.base.sha)}; using the current PR base commit for configuration.`
+      );
+    }
+    logger.debug(`Review target ${shortSha(validatedPull.head.sha)} on base ${shortSha(configRef)}.`);
   } else if (planned === 'push') {
     configRef = pushInfo.after;
   } else {
@@ -489,6 +547,7 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
       prNumber,
       logger,
       forceReview: inputs.force,
+      ...(validatedPull ? { initialPull: validatedPull } : {}),
       ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
       env,
       secrets: allSecrets,
@@ -506,6 +565,8 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
       writeGitHubOutput(outputsPath, 'ai_status', 'not_run');
       writeGitHubOutput(outputsPath, 'labels_applied', '');
       writeGitHubOutput(outputsPath, 'report_path', '');
+      writeGitHubOutput(outputsPath, 'analysis_outcome', 'skipped');
+      writeGitHubOutput(outputsPath, 'analysis_complete', 'false');
       return { ok: true, mode: 'skip', skipped: true, reason: review.reason, review };
     }
     const severityText = review.state
@@ -520,6 +581,7 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
         '## PRØTOCOL Review',
         '',
         `- Pull request: #${prNumber} at \`${shortSha(review.state?.headSha ?? configRef)}\``,
+        `- Analysis outcome: \`${review.outcome ?? 'passed'}\`${review.draft ? ' · Draft' : ''}`,
         `- Open findings: ${review.openCount}${severityText ? ` (${severityText})` : ''}`,
         `- Review event: \`${review.reviewEvent ?? 'COMMENT'}\` · Check: \`${review.checkConclusion ?? 'success'}\``,
         `- AI: ${describeAIStatus(review.aiStatus ?? { enabled: false, used: false, providers: [] })}`,
@@ -533,6 +595,8 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     writeGitHubOutput(outputsPath, 'ai_status', describeAIStatus(review.aiStatus ?? { enabled: false, used: false, providers: [] }));
     writeGitHubOutput(outputsPath, 'labels_applied', '');
     writeGitHubOutput(outputsPath, 'report_path', '');
+    writeGitHubOutput(outputsPath, 'analysis_outcome', review.outcome ?? 'passed');
+    writeGitHubOutput(outputsPath, 'analysis_complete', String(review.outcome !== 'incomplete' && review.outcome !== 'blocked'));
     if (review.reviewUrl) writeGitHubOutput(outputsPath, 'review_url', review.reviewUrl);
     return { ok: true, mode: 'review', skipped: false, review };
   }

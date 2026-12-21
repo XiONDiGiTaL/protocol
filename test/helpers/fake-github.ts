@@ -24,14 +24,22 @@ export interface FakePull {
   draft?: boolean;
   baseSha: string;
   baseRef?: string;
+  baseRepo?: string | null;
   headSha: string;
   headRef?: string;
-  headRepo?: string;
+  headRepo?: string | null;
   user?: string;
+  authorAssociation?: string;
   html_url?: string;
   created_at?: string;
   updated_at?: string;
   files: FakePullFile[];
+}
+
+export interface FakeGitHubOptions {
+  owner?: string;
+  repo?: string;
+  mainSha?: string;
 }
 
 export interface FakeIssue {
@@ -88,7 +96,7 @@ export interface FakeReaction {
 
 const SUPPORTED_REACTION_CONTENTS = new Set(['+1', '-1', 'laugh', 'confused', 'heart', 'hooray', 'rocket', 'eyes']);
 
-interface RecordedRequest {
+export interface RecordedRequest {
   method: string;
   path: string;
   query: Record<string, string>;
@@ -110,15 +118,18 @@ function paginate<T>(items: T[], query: Record<string, string>): T[] {
 }
 
 export class FakeGitHub {
-  readonly owner = 'XiONDiGiTaL';
-  readonly repo = 'protocol';
+  readonly owner: string;
+  readonly repo: string;
   readonly token = 'test-github-token';
-  readonly mainSha = 'main-sha-0000000001';
+  readonly mainSha: string;
   bot = { login: 'github-actions[bot]', type: 'Bot' };
 
   repoInfo = { default_branch: 'main', private: false };
-  refs = new Map<string, string>([['main', this.mainSha]]);
+  refs!: Map<string, string>;
   contents = new Map<string, string>();
+  externalContents = new Map<string, string>();
+  externalRepoStatus = new Map<string, number>();
+  onRequest?: (request: RecordedRequest) => void | Promise<void>;
   pulls = new Map<number, FakePull>();
   pullCommits = new Map<number, Array<{ sha: string; commit: { message: string } }>>();
   reviews = new Map<number, FakeReview[]>();
@@ -137,12 +148,28 @@ export class FakeGitHub {
   server!: http.Server;
   baseUrl = '';
 
-  constructor() {
+  constructor(options: FakeGitHubOptions = {}) {
+    this.owner = options.owner ?? 'XiONDiGiTaL';
+    this.repo = options.repo ?? 'protocol';
+    this.mainSha = options.mainSha ?? '1111111111111111111111111111111111111111';
+    this.refs = new Map([['main', this.mainSha]]);
     this.labels.set('triage', { name: 'triage', description: 'Needs triage', color: 'ededed' });
   }
 
-  setContent(ref: string, filePath: string, text: string): void {
+  private isTargetRepository(fullName: string): boolean {
+    return fullName.toLowerCase() === `${this.owner}/${this.repo}`.toLowerCase();
+  }
+
+  setContent(ref: string, filePath: string, text: string, repoFullName?: string): void {
+    if (repoFullName && !this.isTargetRepository(repoFullName)) {
+      this.externalContents.set(`${repoFullName.toLowerCase()}:${ref}:${filePath}`, text);
+      return;
+    }
     this.contents.set(`${ref}:${filePath}`, text);
+  }
+
+  setExternalRepoStatus(repoFullName: string, status: number): void {
+    this.externalRepoStatus.set(repoFullName.toLowerCase(), status);
   }
 
   getContent(ref: string, filePath: string): string | undefined {
@@ -367,17 +394,48 @@ export class FakeGitHub {
       }
     }
     const path = decodeURIComponent(url.pathname);
-    this.requestLog.push({ method, path, query, body });
+    const recorded: RecordedRequest = { method, path, query, body };
+    this.requestLog.push(recorded);
+    if (this.onRequest) await this.onRequest(recorded);
 
     const auth = req.headers.authorization;
     if (path !== '/health' && auth !== `Bearer ${this.token}`) {
       return this.send(res, 401, { message: 'Bad credentials' });
     }
 
-    try {
+        try {
+      const genericRepoMatch = path.match(/^\/repos\/([^/]+)\/([^/]+)\/(.*)$/);
+      if (genericRepoMatch) {
+        const fullName = `${genericRepoMatch[1]}/${genericRepoMatch[2]}`;
+        const rest = genericRepoMatch[3] ?? '';
+        if (!this.isTargetRepository(fullName)) {
+          if (method === 'GET' && rest.startsWith('contents/')) {
+            const configuredStatus = this.externalRepoStatus.get(fullName.toLowerCase());
+            if (configuredStatus !== undefined) {
+              return this.send(res, configuredStatus, {
+                message: configuredStatus === 403 ? 'Resource not accessible by integration' : 'Not Found'
+              });
+            }
+            const filePath = rest.slice('contents/'.length);
+            const ref = query.ref ?? '';
+            const text = this.externalContents.get(`${fullName.toLowerCase()}:${ref}:${filePath}`);
+            if (text === undefined) return this.send(res, 404, { message: 'Not Found' });
+            return this.send(res, 200, {
+              type: 'file',
+              encoding: 'base64',
+              content: base64(text),
+              size: Buffer.byteLength(text),
+              sha: sha(text),
+              path: filePath
+            });
+          }
+          return this.send(res, 404, { message: `No fake route for external repository ${method} ${path}` });
+        }
+      }
       const reposPrefix = `/repos/${this.owner}/${this.repo}`;
       if (method === 'GET' && path === '/user') {
         return this.send(res, 200, this.bot);
+
       }
       if (method === 'GET' && path === reposPrefix) {
         return this.send(res, 200, this.repoInfo);
@@ -702,6 +760,13 @@ export class FakeGitHub {
   }
 
   private pullResponse(pull: FakePull): Record<string, unknown> {
+    const baseFullName = pull.baseRepo ?? `${this.owner}/${this.repo}`;
+    const headFullName =
+      pull.headRepo === null ? null : (pull.headRepo ?? `${this.owner}/${this.repo}`);
+    const repoRef = (fullName: string, id: number) => {
+      const [repoOwner] = fullName.split('/');
+      return { full_name: fullName, owner: { login: repoOwner ?? '' }, id };
+    };
     return {
       number: pull.number,
       title: pull.title,
@@ -709,15 +774,16 @@ export class FakeGitHub {
       state: pull.state ?? 'open',
       draft: pull.draft ?? false,
       user: { login: pull.user ?? 'contributor' },
+      author_association: pull.authorAssociation ?? 'FIRST_TIME_CONTRIBUTOR',
       base: {
         ref: pull.baseRef ?? 'main',
         sha: pull.baseSha,
-        repo: { full_name: `${this.owner}/${this.repo}` }
+        repo: baseFullName ? repoRef(baseFullName, 1) : null
       },
       head: {
         ref: pull.headRef ?? `feature/pr-${pull.number}`,
         sha: pull.headSha,
-        repo: { full_name: pull.headRepo ?? `${this.owner}/${this.repo}` }
+        repo: headFullName ? repoRef(headFullName, 2) : null
       },
       html_url: pull.html_url ?? `https://github.com/${this.owner}/${this.repo}/pull/${pull.number}`,
       changed_files: pull.files.length,
@@ -734,8 +800,11 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-export async function startFakeGitHub(seed?: (gh: FakeGitHub) => void): Promise<{ gh: FakeGitHub; baseUrl: string; close: () => Promise<void> }> {
-  const gh = new FakeGitHub();
+export async function startFakeGitHub(
+  seed?: (gh: FakeGitHub) => void,
+  options: FakeGitHubOptions = {}
+): Promise<{ gh: FakeGitHub; baseUrl: string; close: () => Promise<void> }> {
+  const gh = new FakeGitHub(options);
   if (seed) seed(gh);
   const baseUrl = await gh.start();
   return { gh, baseUrl, close: () => gh.close() };

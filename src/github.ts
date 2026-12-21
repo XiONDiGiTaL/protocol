@@ -255,11 +255,17 @@ export class GitHubClient {
     filePath: string,
     ref?: string
   ): Promise<{ text: string; sha: string; size: number; path: string } | null> {
-    const encoded = filePath
-      .split('/')
-      .filter((part) => part.length > 0)
-      .map(encodeURIComponent)
-      .join('/');
+    const segments = filePath.split('/');
+    if (
+      filePath.length === 0 ||
+      filePath.length > 500 ||
+      filePath.includes('\\') ||
+      /[\u0000-\u001f\u007f]/.test(filePath) ||
+      segments.some((part) => part.length === 0 || part === '.' || part === '..')
+    ) {
+      throw new Error('Unsafe repository path.');
+    }
+    const encoded = segments.map(encodeURIComponent).join('/');
     const raw = await this.request<Record<string, unknown> | null>(
       'GET',
       `/repos/${owner}/${repo}/contents/${encoded}`,

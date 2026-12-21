@@ -92,7 +92,7 @@ Key resolution for each provider:
 
 Fallback providers never borrow another provider's key. Give each provider its own secret if you want it to run.
 
-Fork pull request runs do not receive repository secrets. The default templates skip automatic fork reviews; maintainers can review fork PRs manually with `workflow_dispatch`, or use the documented fork lane with an explicit Actions event policy. See [WORKFLOWS.md](WORKFLOWS.md).
+The trusted API-only pull_request_target review lane lets the pinned PRØTOCOL action read optional provider secrets for all eligible pull requests, including forks, while untrusted pull request code is never checked out or executed and never receives secrets. Public repositories need the documented narrowly scoped Actions event policy. Maintainers can also review any pull request manually with workflow_dispatch. See [WORKFLOWS.md](WORKFLOWS.md).
 
 ## Free-model selection rules
 

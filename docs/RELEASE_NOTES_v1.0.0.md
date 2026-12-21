@@ -22,7 +22,7 @@ First production release of PRØTOCOL: an independent, Apache-2.0, GitHub-native
 ## Requirements and limitations
 
 - GitHub Actions with a `node24` runner (GitHub-hosted `ubuntu-latest`); no local installation is required for users.
-- Default review workflows use `pull_request` for same-repository branches and `workflow_dispatch` for maintainer reviews. Automatic fork reviews in public repositories need the optional trusted `pull_request_target` lane and an explicit Actions event policy, because GitHub blocks `pull_request_target` by default in public repositories since December 2, 2026.
+- At v1.0.0, default review workflows used `pull_request` for same-repository branches and `workflow_dispatch` for maintainer reviews. Current Unreleased behavior: all review templates use the API-only `pull_request_target` lane and accept every pull request targeting the repository regardless of its head repository, with a narrowly scoped Actions event policy required in public repositories since December 2, 2026. See `CHANGELOG.md`.
 - Semgrep is optional and runs only if the `semgrep` binary is installed in the review job.
 - Review history is stored in a compressed hidden marker in the review body, bounded by comment size limits.
 - Free provider availability, rate limits, and model access are controlled by the providers, not PRØTOCOL.

@@ -25,13 +25,13 @@ const noSemgrep: ProcessRunner = async () => ({ stdout: '', stderr: 'not install
 test('manual workflow_dispatch review works with default configuration and no AI key', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-manual-'));
   const ghServer = await startFakeGitHub((gh) => {
-    gh.setContent('manual-head', 'src/eval.ts', 'export function run(input: string) { return eval(input); }\n');
+    gh.setContent('3e8197ac9c3bf5c359c7a68033a745c00fd95628', 'src/eval.ts', 'export function run(input: string) { return eval(input); }\n');
     gh.addPull({
       number: 1,
       title: 'Add dynamic evaluation',
       body: 'Adds an eval call.',
       baseSha: gh.mainSha,
-      headSha: 'manual-head',
+      headSha: '3e8197ac9c3bf5c359c7a68033a745c00fd95628',
       files: [
         {
           filename: 'src/eval.ts',
@@ -142,12 +142,12 @@ test('unsafe config paths, missing tokens, and invalid pull request numbers are 
 
 test('all supported pull_request actions route to review and unsupported actions skip', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-pr-routing-'));
-  const actions = ['opened', 'reopened', 'synchronize', 'ready_for_review'] as const;
+      const actions = ['opened', 'reopened', 'synchronize', 'ready_for_review', 'converted_to_draft', 'review_requested'] as const;
   const ghServer = await startFakeGitHub((gh) => {
-    gh.seedDefaultConfig('pull_requests:\n  ai:\n    enabled: false\nreactions:\n  enabled: false\n');
+    gh.seedDefaultConfig('pull_requests:\n  ai:\n    enabled: false\n  review:\n    semgrep:\n      enabled: false\nreactions:\n  enabled: false\n');
     actions.forEach((_, index) => {
       const number = index + 1;
-      const headSha = `head-${index}`;
+      const headSha = (index + 1).toString(16).padStart(40, '0');
       gh.setContent(headSha, 'src/safe.ts', 'export const answer = 42;\n');
       gh.addPull({
         number,
@@ -169,7 +169,7 @@ test('all supported pull_request actions route to review and unsupported actions
   try {
     for (const [index, action] of actions.entries()) {
       const number = index + 1;
-      const headSha = `head-${index}`;
+      const headSha = (index + 1).toString(16).padStart(40, '0');
       const result = await runAction({
         env: envFor(ghServer.gh, stateDir),
         eventName: 'pull_request',
@@ -198,7 +198,7 @@ test('all supported pull_request actions route to review and unsupported actions
       eventPayload: {
         action: 'closed',
         number: 1,
-        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-0' } }
+        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: '52c6730845e8204c422ebb0e249d141158ee73fd' } }
       }
     });
     assert.equal(closed.skipped, true);
@@ -214,14 +214,14 @@ test('review check-run permission failure is logged and the review still posts',
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-check-permission-'));
   const logs: string[] = [];
   const ghServer = await startFakeGitHub((gh) => {
-    gh.seedDefaultConfig('pull_requests:\n  ai:\n    enabled: false\nreactions:\n  enabled: false\n');
-    gh.setContent('head-sha', 'src/eval.ts', 'export function run(input: string) { return eval(input); }\n');
+    gh.seedDefaultConfig('pull_requests:\n  ai:\n    enabled: false\n  review:\n    semgrep:\n      enabled: false\nreactions:\n  enabled: false\n');
+    gh.setContent('a6bb8450f7489028118c86313494a59f6f739ba8', 'src/eval.ts', 'export function run(input: string) { return eval(input); }\n');
     gh.addPull({
       number: 1,
       title: 'Add dynamic evaluation',
       body: 'Adds an eval call.',
       baseSha: gh.mainSha,
-      headSha: 'head-sha',
+      headSha: 'a6bb8450f7489028118c86313494a59f6f739ba8',
       files: [
         {
           filename: 'src/eval.ts',
@@ -240,7 +240,7 @@ test('review check-run permission failure is logged and the review still posts',
       eventPayload: {
         action: 'opened',
         number: 1,
-        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'head-sha' } }
+        pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'a6bb8450f7489028118c86313494a59f6f739ba8' } }
       },
       semgrepRunner: noSemgrep,
       sleepFn: async () => {},
@@ -249,7 +249,7 @@ test('review check-run permission failure is logged and the review still posts',
     assert.equal(result.mode, 'review');
     assert.equal(result.review?.checkConclusion, 'failure');
     assert.equal(ghServer.gh.reviews.get(1)?.length, 1);
-    assert.equal((ghServer.gh.checkRuns.get('head-sha') ?? []).filter((check) => check.name === 'PRØTOCOL / Review').length, 0);
+    assert.equal((ghServer.gh.checkRuns.get('a6bb8450f7489028118c86313494a59f6f739ba8') ?? []).filter((check) => check.name === 'PRØTOCOL / Review').length, 0);
     assert.ok(
       logs.some(
         (line) =>
@@ -265,14 +265,22 @@ test('review check-run permission failure is logged and the review still posts',
 
 test('general.enabled false skips all work, and manual issue classification is rejected', async () => {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-action-disabled-'));
+  const headSha = '2'.repeat(40);
   const ghServer = await startFakeGitHub((gh) => {
     gh.seedDefaultConfig('general:\n  enabled: false\n');
+    gh.addPull({
+      number: 1,
+      title: 'Disabled review fixture',
+      baseSha: gh.mainSha,
+      headSha,
+      files: []
+    });
   });
   try {
     const disabled = await runAction({
       env: envFor(ghServer.gh, stateDir),
       eventName: 'pull_request_target',
-      eventPayload: { action: 'opened', pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: 'h' } } }
+      eventPayload: { action: 'opened', pull_request: { number: 1, base: { sha: ghServer.gh.mainSha }, head: { sha: headSha } } }
     });
     assert.equal(disabled.skipped, true);
     assert.match(disabled.reason ?? '', /disabled/);

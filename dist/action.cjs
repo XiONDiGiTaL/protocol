@@ -7608,7 +7608,8 @@ function parseStateMarker(body) {
       headSha: parsed.headSha,
       reviewedAt: parsed.reviewedAt,
       run: typeof parsed.run === "number" && Number.isInteger(parsed.run) ? parsed.run : 1,
-      findings
+      findings,
+      ...typeof parsed.draft === "boolean" ? { draft: parsed.draft } : {}
     };
   } catch {
     return null;
@@ -7702,7 +7703,7 @@ function checkEmoji(conclusion) {
   return conclusion;
 }
 function describeStatus(status) {
-  const detail = status.detail ? ` \u2014 ${status.detail}` : "";
+  const detail = status.detail ? ` \u2014 ${sanitizeModelText(status.detail, 300)}` : "";
   return `\`${status.name}\`: ${status.status}${detail}`;
 }
 function describeAIStatus(status) {
@@ -7743,12 +7744,25 @@ function formatReviewSummary(input) {
   lines.push("## PR\xD8TOCOL Review");
   lines.push("");
   lines.push(`**Reviewed commit:** \`${shortSha(headSha)}\` \xB7 **Review run:** ${state.run}`);
+  if (input.outcome || input.draft) {
+    const meta = [];
+    if (input.outcome) meta.push(`**Analysis outcome:** \`${input.outcome}\``);
+    if (input.draft) meta.push("**Pull request state:** Draft");
+    lines.push(meta.join(" \xB7 "));
+  }
+  const outcomeLabel = input.outcome === "blocked" ? "Analysis blocked; results are limited" : input.outcome === "incomplete" ? "Analysis incomplete; results are limited" : open.length === 0 ? "No actionable findings detected" : `${open.length} open finding(s)`;
   lines.push(
-    `**Outcome:** ${open.length === 0 ? "No actionable findings detected" : `${open.length} open finding(s)`} \xB7 Review event: \`${input.reviewEvent}\` \xB7 Check: \`${input.checkConclusion}\``
+    `**Outcome:** ${outcomeLabel} \xB7 Review event: \`${input.reviewEvent}\` \xB7 Check: \`${input.checkConclusion}\``
   );
   if (open.length === 0) {
     lines.push("");
-    lines.push("No actionable issues were identified in this review. This does not guarantee that the code is bug-free.");
+    if (input.outcome === "blocked") {
+      lines.push("Analysis was blocked before all checks could run. No conclusion should be drawn about files or checks that could not be inspected.");
+    } else if (input.outcome === "incomplete") {
+      lines.push("Analysis was incomplete. No conclusion should be drawn about files, tools, or AI checks that could not run.");
+    } else {
+      lines.push("No actionable issues were identified in this review. This does not guarantee that the code is bug-free.");
+    }
   }
   lines.push("");
   lines.push("Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.");
@@ -7825,10 +7839,43 @@ function formatReviewSummary(input) {
   if (input.skippedSensitive.length > 0) {
     lines.push(`- Sensitive file content was omitted from the AI prompt: ${input.skippedSensitive.slice(0, 10).map((path4) => `\`${sanitizeModelText(path4, 120)}\``).join(", ")}${input.skippedSensitive.length > 10 ? ", \u2026" : ""}`);
   }
+  for (const note of (input.headRepositoryNotes ?? []).slice(0, 10)) {
+    lines.push(`- ${sanitizeModelText(note, 300)}`);
+  }
   lines.push("");
+  if ((input.incompleteReasons?.length ?? 0) > 0 || (input.blockedReasons?.length ?? 0) > 0) {
+    lines.push("### Analysis completeness");
+    lines.push("");
+    lines.push(`- Analysis outcome: \`${input.outcome ?? (input.blockedReasons?.length ? "blocked" : "incomplete")}\``);
+    for (const reason of [...input.blockedReasons ?? [], ...input.incompleteReasons ?? []].slice(0, 20)) {
+      lines.push(`- ${sanitizeModelText(reason, 300)}`);
+    }
+    lines.push("");
+  }
+  if ((input.securitySensitiveChanges?.length ?? 0) > 0) {
+    lines.push("### Security-sensitive changes");
+    lines.push("");
+    for (const changedPath of input.securitySensitiveChanges.slice(0, 20)) {
+      lines.push(`- \`${sanitizeModelText(changedPath, 200)}\``);
+    }
+    if (input.securitySensitiveChanges.length > 20) {
+      lines.push(`- \u2026and ${input.securitySensitiveChanges.length - 20} more security-sensitive file(s).`);
+    }
+    lines.push("");
+  }
+  if ((input.skippedBinaryFiles?.length ?? 0) > 0) {
+    lines.push("### Binary files");
+    lines.push("");
+    lines.push(`- Binary files are listed but not content-scanned: ${input.skippedBinaryFiles.slice(0, 10).map((filePath) => `\`${sanitizeModelText(filePath, 120)}\``).join(", ")}${input.skippedBinaryFiles.length > 10 ? ", \u2026" : ""}`);
+    lines.push("");
+  }
   lines.push("### Areas needing human attention");
   lines.push("");
   const attention = [];
+  if (input.draft) attention.push("Draft pull request: review is advisory and approval is withheld until the pull request is marked ready for review.");
+  if (input.outcome === "blocked") attention.push("Analysis was blocked by an environmental or permission limitation; review results are limited to the checks that could run.");
+  else if (input.outcome === "incomplete") attention.push("Analysis was incomplete; review results cover only the checks and files that could be inspected.");
+  if ((input.securitySensitiveChanges?.length ?? 0) > 0) attention.push(`${input.securitySensitiveChanges.length} security-sensitive file(s) changed; review them before merge.`);
   const critical = open.filter((item) => item.finding.severity === "critical").length;
   const high = open.filter((item) => item.finding.severity === "high").length;
   if (critical > 0) attention.push(`${critical} critical finding(s) require attention before merge.`);
@@ -7862,8 +7909,8 @@ function formatPrSummaryComment(input) {
     lines.push(PR_SUMMARY_MARKER);
     return lines.join("\n");
   }
-  const title = input.status === "clean" ? "No actionable findings detected" : input.status === "warning" ? "Warnings only" : input.changesRequired ? "Changes required" : "Changes recommended";
-  lines.push(`## ${emoji} PR\xD8TOCOL Review \u2014 ${title}`, "");
+  const title = input.analysisOutcome === "blocked" ? "Analysis blocked" : input.analysisOutcome === "incomplete" ? "Analysis incomplete" : input.status === "clean" ? "No actionable findings detected" : input.status === "warning" ? "Warnings only" : input.changesRequired ? "Changes required" : "Changes recommended";
+  lines.push(`## ${emoji} PR\xD8TOCOL Review \u2014 ${title}${input.draft ? " (draft)" : ""}`, "");
   const meta = [];
   if (input.headSha) meta.push(`**Reviewed commit:** \`${shortSha(input.headSha)}\``);
   if (input.run) meta.push(`**Review run:** ${input.run}`);
@@ -7871,7 +7918,21 @@ function formatPrSummaryComment(input) {
   if (input.checkConclusion) meta.push(`**Check:** \`${input.checkConclusion}\``);
   if (meta.length > 0) lines.push(meta.join(" \xB7 "), "");
   const reviewLink = input.reviewUrl && /^https?:\/\//i.test(input.reviewUrl) ? `[detailed review and inline findings](${input.reviewUrl})` : "PR\xD8TOCOL review on this pull request";
-  if (input.status === "clean") {
+  if (input.draft) {
+    lines.push(
+      "This pull request is a draft. Review results are advisory, and approval is withheld until the pull request is marked ready for review.",
+      ""
+    );
+  }
+  if (input.analysisOutcome === "blocked" || input.analysisOutcome === "incomplete") {
+    const reasons = [...input.blockedReasons ?? [], ...input.incompleteReasons ?? []].slice(0, 5).map((reason) => `- ${sanitizeModelText(reason, 240)}`);
+    lines.push(
+      input.analysisOutcome === "blocked" ? "PR\xD8TOCOL could not complete all configured checks because of an environmental or permission limitation. These results only reflect the checks that actually ran." : "PR\xD8TOCOL could not inspect every configured input. These results only reflect the checks that actually ran and should not be treated as a clean pass.",
+      "",
+      ...reasons.length > 0 ? [...reasons, ""] : []
+    );
+  }
+  if (input.status === "clean" && input.analysisOutcome !== "blocked" && input.analysisOutcome !== "incomplete") {
     lines.push(
       "No actionable issues were identified in this review. This review does not guarantee that the code is bug-free.",
       ""
@@ -7881,7 +7942,7 @@ function formatPrSummaryComment(input) {
       `Changes are ${input.changesRequired ? "required" : "recommended"} before merge. Findings are classified by severity below. See the ${reviewLink} for details.`,
       ""
     );
-  } else {
+  } else if (input.analysisOutcome !== "blocked" && input.analysisOutcome !== "incomplete") {
     lines.push(
       "Only lower-severity concerns or non-blocking recommendations were identified. No critical or high-severity blocking defects were detected by the review. See the " + reviewLink + " for details.",
       ""
@@ -9333,7 +9394,11 @@ var GitHubClient = class {
     return object.sha;
   }
   async getContent(owner, repo, filePath, ref) {
-    const encoded = filePath.split("/").filter((part) => part.length > 0).map(encodeURIComponent).join("/");
+    const segments = filePath.split("/");
+    if (filePath.length === 0 || filePath.length > 500 || filePath.includes("\\") || /[\u0000-\u001f\u007f]/.test(filePath) || segments.some((part) => part.length === 0 || part === "." || part === "..")) {
+      throw new Error("Unsafe repository path.");
+    }
+    const encoded = segments.map(encodeURIComponent).join("/");
     const raw = await this.request(
       "GET",
       `/repos/${owner}/${repo}/contents/${encoded}`,
@@ -9797,6 +9862,182 @@ function anchorTextFor(file, line, endLine) {
   return lines.join("\n");
 }
 
+// src/pull.ts
+var SUPPORTED_PULL_ACTIONS = [
+  "opened",
+  "reopened",
+  "synchronize",
+  "ready_for_review",
+  "converted_to_draft",
+  "review_requested"
+];
+var COMMIT_SHA = /^[0-9a-f]{40}$/i;
+var REPO_FULL_NAME = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+var REPO_PART = /^[A-Za-z0-9_.-]+$/;
+function isValidCommitSha(value) {
+  return typeof value === "string" && COMMIT_SHA.test(value);
+}
+function parseRepoFullName(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 200 || !REPO_FULL_NAME.test(trimmed)) return null;
+  const [owner, repo] = trimmed.split("/");
+  if (!owner || !repo || owner === "." || owner === ".." || repo === "." || repo === "..") return null;
+  return { owner, repo };
+}
+function normalizeRepoKey(owner, repo) {
+  return `${owner}/${repo}`.toLowerCase();
+}
+function repositoryMatches(value, owner, repo, expectedLogin) {
+  const parsed = parseRepoFullName(value);
+  if (!parsed) return false;
+  if (`${parsed.owner}/${parsed.repo}`.toLowerCase() !== normalizeRepoKey(owner, repo)) return false;
+  if (typeof expectedLogin === "string" && expectedLogin.trim()) {
+    if (parsed.owner.toLowerCase() !== owner.toLowerCase()) return false;
+    if (expectedLogin.toLowerCase() !== owner.toLowerCase()) return false;
+  }
+  return true;
+}
+function checkRepositoryRecord(record, owner, repo, path4) {
+  if (!isRecord(record)) return `${path4} is missing repository identity.`;
+  if (!repositoryMatches(record.full_name, owner, repo)) {
+    return `${path4}.full_name does not match the target repository ${owner}/${repo}.`;
+  }
+  if (isRecord(record.owner) && typeof record.owner.login === "string" && record.owner.login.trim()) {
+    if (record.owner.login.toLowerCase() !== owner.toLowerCase()) {
+      return `${path4}.owner.login does not match the target repository owner ${owner}.`;
+    }
+  } else if (record.owner !== void 0 && record.owner !== null && !isRecord(record.owner)) {
+    return `${path4}.owner is invalid.`;
+  }
+  if (record.owner !== void 0 && record.owner !== null && isRecord(record.owner)) {
+    if (typeof record.owner.login === "string" && !REPO_PART.test(record.owner.login)) {
+      return `${path4}.owner.login is invalid.`;
+    }
+  }
+  return null;
+}
+function validatePullEventEnvelope(input) {
+  const { payload, owner, repo } = input;
+  const pull = payload.pull_request;
+  if (!isRecord(pull)) return { ok: false, reason: "Pull request event payload did not contain pull_request." };
+  const actionRaw = typeof payload.action === "string" ? payload.action : "";
+  if (!SUPPORTED_PULL_ACTIONS.includes(actionRaw)) {
+    return {
+      ok: false,
+      reason: `Pull request action "${actionRaw || "unknown"}" is not supported. Supported actions: ${SUPPORTED_PULL_ACTIONS.join(", ")}.`
+    };
+  }
+  const action = actionRaw;
+  const pullNumber = pull.number;
+  const topNumber = payload.number;
+  if (pullNumber !== void 0 && (!Number.isInteger(pullNumber) || pullNumber <= 0)) {
+    return { ok: false, reason: "Pull request payload number is invalid." };
+  }
+  if (topNumber !== void 0 && (!Number.isInteger(topNumber) || topNumber <= 0)) {
+    return { ok: false, reason: "Event payload number is invalid." };
+  }
+  if (pullNumber === void 0 && topNumber === void 0) {
+    return { ok: false, reason: "Pull request payload did not contain a number." };
+  }
+  if (pullNumber !== void 0 && topNumber !== void 0 && pullNumber !== topNumber) {
+    return { ok: false, reason: "Event payload and pull_request.number do not match." };
+  }
+  const number = pullNumber ?? topNumber;
+  const base = pull.base;
+  const head = pull.head;
+  if (!isRecord(base) || !isRecord(head)) {
+    return { ok: false, reason: "Pull request payload did not contain base and head metadata." };
+  }
+  if (!isValidCommitSha(base.sha) || !isValidCommitSha(head.sha)) {
+    return { ok: false, reason: "Pull request payload did not contain valid base and head commit SHAs." };
+  }
+  const repository = payload.repository;
+  if (repository !== void 0) {
+    if (!isRecord(repository)) return { ok: false, reason: "Event repository metadata is invalid." };
+    if (repository.full_name !== void 0 && !repositoryMatches(repository.full_name, owner, repo)) {
+      return { ok: false, reason: "Event repository does not match the target repository." };
+    }
+    if (isRecord(repository.owner) && typeof repository.owner.login === "string" && repository.owner.login.trim()) {
+      if (repository.owner.login.toLowerCase() !== owner.toLowerCase()) {
+        return { ok: false, reason: "Event repository owner does not match the target repository owner." };
+      }
+    }
+  }
+  if (base.repo !== void 0) {
+    const baseError = checkRepositoryRecord(base.repo, owner, repo, "pull_request.base.repo");
+    if (baseError) return { ok: false, reason: baseError };
+    if (isRecord(repository) && isRecord(base.repo)) {
+      const repositoryId = repository.id;
+      const baseRepoId = base.repo.id;
+      if (typeof repositoryId === "number" && typeof baseRepoId === "number" && repositoryId !== baseRepoId) {
+        return { ok: false, reason: "Pull request base repository id does not match the target repository id." };
+      }
+    }
+  }
+  if (head.repo !== void 0 && head.repo !== null) {
+    if (!isRecord(head.repo)) return { ok: false, reason: "Pull request head repository metadata is invalid." };
+    if (typeof head.repo.full_name !== "string" || !parseRepoFullName(head.repo.full_name)) {
+      return { ok: false, reason: "Pull request head repository metadata is invalid." };
+    }
+    if (isRecord(head.repo.owner) && typeof head.repo.owner.login === "string") {
+      if (head.repo.owner.login.trim() && !REPO_PART.test(head.repo.owner.login)) {
+        return { ok: false, reason: "Pull request head repository owner is invalid." };
+      }
+    }
+  }
+  return {
+    ok: true,
+    action,
+    prNumber: number,
+    expectedHeadSha: head.sha,
+    expectedBaseSha: base.sha
+  };
+}
+function validatePullSnapshot(pull, owner, repo, expectedNumber) {
+  if (!isRecord(pull)) return { ok: false, reason: "Pull request API response is invalid." };
+  if (!Number.isInteger(pull.number) || pull.number <= 0 || pull.number !== expectedNumber) {
+    return { ok: false, reason: "Pull request API response number does not match the requested number." };
+  }
+  if (!pull.base || typeof pull.base !== "object") {
+    return { ok: false, reason: "Pull request API response did not contain base metadata." };
+  }
+  if (!pull.head || typeof pull.head !== "object") {
+    return { ok: false, reason: "Pull request API response did not contain head metadata." };
+  }
+  const baseError = checkRepositoryRecord(pull.base.repo, owner, repo, "pull_request.base.repo");
+  if (baseError) return { ok: false, reason: baseError };
+  if (!isValidCommitSha(pull.base.sha)) {
+    return { ok: false, reason: "Pull request API response did not contain a valid base commit SHA." };
+  }
+  if (!isValidCommitSha(pull.head.sha)) {
+    return { ok: false, reason: "Pull request API response did not contain a valid head commit SHA." };
+  }
+  if (pull.head.repo !== null && pull.head.repo !== void 0) {
+    const headError = checkHeadRepository(pull.head.repo);
+    if (headError) return { ok: false, reason: headError };
+  }
+  if (typeof pull.base.ref !== "string" || !pull.base.ref.trim()) {
+    return { ok: false, reason: "Pull request API response did not contain a base branch." };
+  }
+  if (typeof pull.head.ref !== "string" || !pull.head.ref.trim()) {
+    return { ok: false, reason: "Pull request API response did not contain a head branch." };
+  }
+  return { ok: true };
+}
+function checkHeadRepository(repo) {
+  if (!isRecord(repo)) return "Pull request head repository metadata is invalid.";
+  if (typeof repo.full_name !== "string" || !parseRepoFullName(repo.full_name)) {
+    return "Pull request head repository metadata is invalid.";
+  }
+  if (isRecord(repo.owner) && typeof repo.owner.login === "string" && repo.owner.login.trim()) {
+    if (!REPO_PART.test(repo.owner.login)) return "Pull request head repository owner is invalid.";
+  } else if (repo.owner !== void 0 && repo.owner !== null && !isRecord(repo.owner)) {
+    return "Pull request head repository owner is invalid.";
+  }
+  return null;
+}
+
 // src/logger.ts
 var LEVELS = {
   debug: 10,
@@ -9990,6 +10231,48 @@ function reconstructTextForScanning(file) {
   for (const [line, text] of file.newLineToText) lines[line - 1] = text;
   return lines.join("\n");
 }
+var MAX_REPO_PATH_LENGTH = 500;
+var SECURITY_SENSITIVE_PATH = new RegExp(
+  [
+    "^\\.github/workflows/",
+    "^\\.github/actions/",
+    "^\\.github/protocol\\.yml$",
+    "^\\.github/dependabot\\.yml$",
+    "^\\.github/CODEOWNERS$",
+    "^action\\.ya?ml$",
+    "^Dockerfile(?:\\.[^/]+)?$",
+    "^docker-compose\\.ya?ml$",
+    "^package\\.json$",
+    "^package-lock\\.json$",
+    "^npm-shrinkwrap\\.json$",
+    "^pyproject\\.toml$",
+    "^requirements(?:[-_.][^/]*)?\\.txt$",
+    "^go\\.(?:mod|sum)$",
+    "^Cargo\\.(?:toml|lock)$",
+    "^Gemfile(?:\\.lock)?$",
+    "/package\\.json$",
+    "/requirements(?:[-_.][^/]*)?\\.txt$"
+  ].join("|")
+);
+function safeChangedPath(value) {
+  if (typeof value !== "string") return null;
+  if (value.length === 0 || value.length > MAX_REPO_PATH_LENGTH) return null;
+  if (/[\u0000-\u001f\u007f]/.test(value)) return null;
+  return normalizeRepoPath(value);
+}
+function parseRepositoryFullName(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 200) return null;
+  const [owner, repo, ...rest] = trimmed.split("/");
+  if (!owner || !repo || rest.length > 0) return null;
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo)) return null;
+  if (owner === "." || owner === ".." || repo === "." || repo === "..") return null;
+  return { owner, repo };
+}
+function isSecuritySensitivePath(filePath) {
+  return SECURITY_SENSITIVE_PATH.test(filePath);
+}
 function linkedIssueNumbers(body, commitMessages) {
   const numbers = [];
   const explicit = /(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/gi;
@@ -10013,12 +10296,55 @@ async function fetchChecks(client, owner, repo, headSha, logger) {
 }
 async function retrieveReviewContext(input) {
   const { client, owner, repo, pull, files, config, logger } = input;
-  const diff = buildDiffIndex(files);
-  const headFullName = pull.head.repo?.full_name ?? `${owner}/${repo}`;
-  const [headOwner, ...headRepoParts] = headFullName.split("/");
-  const headRepo = headRepoParts.join("/");
+  const incompleteReasons = [];
+  const blockedReasons = [];
+  const headRepositoryNotes = [];
+  const skippedBinaryFiles = [];
+  const safeFiles = [];
+  let invalidPathCount = 0;
+  for (const file of files) {
+    const safePath = safeChangedPath(file.filename);
+    if (!safePath) {
+      invalidPathCount += 1;
+      continue;
+    }
+    const safePrevious = file.previous_filename ? safeChangedPath(file.previous_filename) : null;
+    if (file.previous_filename && !safePrevious) invalidPathCount += 1;
+    safeFiles.push({
+      ...file,
+      filename: safePath,
+      ...safePrevious ? { previous_filename: safePrevious } : { previous_filename: void 0 }
+    });
+  }
+  if (invalidPathCount > 0) {
+    incompleteReasons.push(
+      `Ignored ${invalidPathCount} changed file path metadata entr${invalidPathCount === 1 ? "y" : "ies"} with invalid or unsafe repository paths.`
+    );
+  }
+  const normalizedFiles = safeFiles.map((file) => {
+    if (file.previous_filename === void 0) {
+      const { previous_filename: _ignored, ...rest } = file;
+      return rest;
+    }
+    return file;
+  });
+  const diff = buildDiffIndex(normalizedFiles);
+  const headRepoRef = parseRepositoryFullName(pull.head.repo?.full_name);
+  let headRepoMetadataAvailable = Boolean(headRepoRef);
+  let headOwner = headRepoRef?.owner;
+  let headRepo = headRepoRef?.repo;
   const baseSha = pull.base.sha;
   const headSha = pull.head.sha;
+  if (!headRepoRef) {
+    headRepoMetadataAvailable = false;
+    headRepositoryNotes.push(
+      "The head repository metadata is unavailable; changed lines were reconstructed from the pull request diff when possible."
+    );
+  }
+  const sourceRepository = headRepoRef ? `${headRepoRef.owner}/${headRepoRef.repo}` : "unavailable";
+  headRepositoryNotes.unshift(
+    `Pull request source: ${sourceRepository}:${pull.head.ref} at ${headSha}; target: ${owner}/${repo}:${pull.base.ref} at ${baseSha}.`
+  );
   const cache = /* @__PURE__ */ new Map();
   let baseTree = [];
   let treeAvailable = false;
@@ -10045,32 +10371,81 @@ async function retrieveReviewContext(input) {
   const dependencyManifests = [];
   const skippedSensitive = [];
   let contentFetches = 0;
+  let contentLimitSkipped = 0;
+  let headFetchFailures = 0;
+  let reconstructedFromPatch = 0;
+  let missingContentFiles = 0;
   for (const fileDiff of diff.list) {
     if (fileDiff.status === "removed") continue;
-    if (contentFetches >= MAX_CHANGED_CONTENT_FILES) break;
     const path4 = fileDiff.path;
     if (isSensitivePath(path4)) skippedSensitive.push(path4);
+    const binary = isProbablyBinaryPath(path4);
+    if (binary) {
+      skippedBinaryFiles.push(path4);
+      continue;
+    }
     let content = null;
-    if (!isProbablyBinaryPath(path4)) {
+    let skippedByLimit = false;
+    if (contentFetches >= MAX_CHANGED_CONTENT_FILES) {
+      contentLimitSkipped += 1;
+      skippedByLimit = true;
+    } else {
       contentFetches += 1;
-      const fetched = await client.getContent(headOwner ?? owner, headRepo || repo, path4, headSha).catch((error) => {
-        logger.debug(`Changed file content unavailable for ${path4}: ${errorMessage(error)}`);
-        return null;
-      });
-      if (fetched && fetched.text.length <= MAX_CHANGED_FILE_BYTES && !fetched.text.includes("\0")) {
-        content = fetched.text;
+      if (headRepoMetadataAvailable && headOwner && headRepo) {
+        try {
+          const fetched = await client.getContent(headOwner, headRepo, path4, headSha);
+          if (!fetched) {
+            headFetchFailures += 1;
+          } else if (fetched.text.length <= MAX_CHANGED_FILE_BYTES && !fetched.text.includes("\0")) {
+            content = fetched.text;
+          }
+        } catch (error) {
+          headFetchFailures += 1;
+          logger.debug(`Head repository content unavailable for ${path4}: ${errorMessage(error)}`);
+        }
+      } else {
+        headFetchFailures += 1;
       }
     }
     if (content === null && fileDiff.patch) {
       content = reconstructTextForScanning(fileDiff);
+      reconstructedFromPatch += 1;
     }
     if (content !== null) {
       changedContents.set(path4, content);
       if (isDependencyManifestPath(path4)) {
         dependencyManifests.push({ path: path4, content });
       }
+    } else if (!skippedByLimit) {
+      missingContentFiles += 1;
     }
   }
+  if (contentLimitSkipped > 0) {
+    incompleteReasons.push(
+      `Changed file content analysis is limited to ${MAX_CHANGED_CONTENT_FILES} files; ${contentLimitSkipped} changed text file(s) were not content-scanned.`
+    );
+  }
+  if (reconstructedFromPatch > 0) {
+    const reason = !headRepoMetadataAvailable || headFetchFailures > 0 ? `Head repository content was unavailable for ${reconstructedFromPatch} changed file(s); changed lines were reconstructed from the pull request diff.` : `Content was retrieved from the pull request diff for ${reconstructedFromPatch} changed file(s).`;
+    if (!headRepositoryNotes.includes(reason)) headRepositoryNotes.push(reason);
+  }
+  if (missingContentFiles > 0) {
+    if (!headRepoMetadataAvailable || headFetchFailures > 0) {
+      blockedReasons.push(
+        `Changed file content could not be inspected for ${missingContentFiles} file(s) because the head repository content was unavailable and no diff patch was provided.`
+      );
+    } else {
+      incompleteReasons.push(
+        `Changed file content could not be inspected for ${missingContentFiles} file(s) and no diff patch was available.`
+      );
+    }
+  }
+  if (normalizedFiles.length >= 3e3) {
+    incompleteReasons.push("The changed-file list reached the GitHub API page limit and may be truncated.");
+  }
+  const securitySensitiveChanges = unique(
+    normalizedFiles.map((file) => file.filename).filter(isSecuritySensitivePath)
+  );
   try {
     const tree = await client.getTree(owner, repo, baseSha);
     baseTree = tree.entries.filter((entry) => entry.type === "blob");
@@ -10139,7 +10514,7 @@ async function retrieveReviewContext(input) {
   }
   return {
     pull,
-    files,
+    files: normalizedFiles,
     diff,
     changedContents,
     dependencyManifests,
@@ -10150,6 +10525,11 @@ async function retrieveReviewContext(input) {
     checks,
     previousState: input.previousState,
     skippedSensitive: unique(skippedSensitive),
+    skippedBinaryFiles: unique(skippedBinaryFiles),
+    securitySensitiveChanges,
+    incompleteReasons,
+    blockedReasons,
+    headRepositoryNotes,
     treeAvailable
   };
 }
@@ -10379,7 +10759,8 @@ function reconcileFindings(input) {
       headSha,
       reviewedAt: now,
       run: (previous?.run ?? 0) + 1,
-      findings: capped
+      findings: capped,
+      ...typeof input.draft === "boolean" ? { draft: input.draft } : {}
     },
     actionableOpen
   };
@@ -12272,7 +12653,13 @@ async function runReview(options) {
     logger.info("PR review is disabled in configuration.");
     return { skipped: true, reason: "Pull request subsystem disabled.", findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
   }
-  const pull = await client.getPullRequest(owner, repo, prNumber);
+  const pull = options.initialPull ?? await client.getPullRequest(owner, repo, prNumber);
+  const snapshotValidation = validatePullSnapshot(pull, owner, repo, prNumber);
+  if (!snapshotValidation.ok) {
+    throw new Error(
+      `Pull request #${prNumber} target validation failed: ${snapshotValidation.reason ?? "invalid pull request metadata"}`
+    );
+  }
   if (pull.state !== "open" && !options.forceReview) {
     logger.info(`Skipping review: pull request #${prNumber} is ${pull.state}.`);
     return { skipped: true, reason: `Pull request is ${pull.state}.`, findingsCount: 0, openCount: 0, newFindings: 0, resolvedFindings: 0, inlineComments: 0, toolStatuses: [] };
@@ -12281,7 +12668,8 @@ async function runReview(options) {
   const reviews = await client.listReviews(owner, repo, prNumber);
   const previousState = findLatestReviewState(reviews, trustedLogin);
   const headSha = pull.head.sha;
-  if (previousState?.headSha === headSha && !options.forceReview) {
+  const draft = Boolean(pull.draft);
+  if (previousState?.headSha === headSha && Boolean(previousState.draft) === draft && !options.forceReview) {
     logger.info(`Skipping review: commit ${shortSha(headSha)} already has a PR\xD8TOCOL review.`);
     return {
       skipped: true,
@@ -12300,45 +12688,6 @@ async function runReview(options) {
   const reactionIdentities = [];
   if (trustedLogin) reactionIdentities.push(trustedLogin);
   let summaryCommentId;
-  if (reactionsEnabled) {
-    try {
-      const summary = await preparePrSummaryComment({
-        client,
-        owner,
-        repo,
-        prNumber,
-        trustedLogin,
-        headSha,
-        displayEmoji: reactionSettingEmoji(config.reactions.pull_requests.in_progress),
-        run: (previousState?.run ?? 0) + 1
-      });
-      summaryCommentId = summary.commentId;
-      reactionResult.summaryCommentId = summary.commentId;
-      if (summary.htmlUrl) reactionResult.summaryCommentUrl = summary.htmlUrl;
-      if (summary.authorLogin) reactionIdentities.push(summary.authorLogin);
-      try {
-        const sync = await syncCommentReactions({
-          client,
-          owner,
-          repo,
-          commentId: summary.commentId,
-          desiredSetting: config.reactions.pull_requests.in_progress,
-          removePrevious: config.reactions.pull_requests.remove_previous,
-          identities: reactionIdentities,
-          logger
-        });
-        reactionResult.inProgressReaction = sync.applied;
-        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
-        if (sync.errors.length > 0) reactionResult.error = sync.errors.join("; ");
-      } catch (error) {
-        reactionResult.error = errorMessage(error);
-        logger.warn(`Could not apply in-progress reaction: ${errorMessage(error)}. The review will continue.`);
-      }
-    } catch (error) {
-      reactionResult.error = errorMessage(error);
-      logger.warn(`Could not create or update the PR\xD8TOCOL PR summary comment: ${errorMessage(error)}. The review will continue without reactions.`);
-    }
-  }
   const files = await client.listPullFiles(owner, repo, prNumber);
   logger.info(`Reviewing ${owner}/${repo}#${prNumber} at ${shortSha(headSha)} (${files.length} changed file(s)).`);
   const context = await retrieveReviewContext({
@@ -12351,6 +12700,8 @@ async function runReview(options) {
     previousState,
     logger
   });
+  const incompleteReasons = [...context.incompleteReasons];
+  const blockedReasons = [...context.blockedReasons];
   const toolStatuses = [];
   const deterministicRaw = [];
   const completeness = {
@@ -12506,6 +12857,18 @@ async function runReview(options) {
       findings: aiFindings.length
     });
   }
+  for (const tool of toolStatuses) {
+    if (tool.status === "failed") {
+      incompleteReasons.push(`Analysis tool ${tool.name} failed: ${tool.detail ?? "unknown error"}.`);
+    }
+  }
+  const semgrepStatus = toolStatuses.find((tool) => tool.name === "semgrep");
+  if (config.pull_requests.review.semgrep.enabled && semgrepStatus?.status === "skipped" && /not installed|not executable/i.test(semgrepStatus.detail ?? "")) {
+    incompleteReasons.push("Semgrep is enabled in configuration but is not installed or not executable in this runner.");
+  }
+  if (context.diff.list.length > 0 && aiStatus.enabled && !completeness.ai) {
+    incompleteReasons.push(`AI advisory analysis was unavailable: ${aiStatus.detail ?? "provider unavailable"}.`);
+  }
   const currentFindings = dedupeCurrentFindings([...deterministicFindings, ...aiFindings]);
   const reconciled = reconcileFindings({
     previous: previousState,
@@ -12513,25 +12876,33 @@ async function runReview(options) {
     headSha,
     completeness,
     falsePositiveFingerprints: new Set(config.pull_requests.review.false_positive_fingerprints),
-    now: (/* @__PURE__ */ new Date()).toISOString()
+    now: (/* @__PURE__ */ new Date()).toISOString(),
+    draft
   });
   const { classified, state } = reconciled;
   const currentForPolicy = classified.filter((item) => item.state !== "resolved" && item.state !== "persisting" && item.state !== "false_positive");
   const stillOpen = classified.filter((item) => item.state !== "resolved" && item.state !== "false_positive");
   const checkThreshold = config.pull_requests.review.fail_check_on;
   const checkFails = currentForPolicy.some((item) => meetsSeverity(item.finding.severity, checkThreshold));
-  const checkConclusion = checkFails ? "failure" : "success";
+  const hasBlockedReasons = blockedReasons.length > 0;
+  const hasIncompleteReasons = incompleteReasons.length > 0;
+  const outcome = checkFails ? "failed" : hasBlockedReasons ? "blocked" : hasIncompleteReasons ? "incomplete" : "passed";
+  const checkConclusion = checkFails ? "failure" : outcome === "passed" ? "success" : "neutral";
   const reviewDecisions = config.reactions.review_decisions;
   const legacyPolicy = config.pull_requests.review.policy;
-  const allowApprove = legacyPolicy === "approve_when_clean" || reviewDecisions.mode === "approve_when_clean" || reviewDecisions.approve_when_clean;
+  const approvePolicy = legacyPolicy === "approve_when_clean" || reviewDecisions.mode === "approve_when_clean" || reviewDecisions.approve_when_clean;
   const requestThreshold = legacyPolicy === "request_changes" ? config.pull_requests.review.request_changes_on : reviewDecisions.mode === "request_changes" ? config.pull_requests.review.request_changes_on : reviewDecisions.request_changes_on_high_severity ? "high" : null;
   const ownPullRequest = isOwnPullRequest(pull, trustedLogin);
   let reviewEvent = "COMMENT";
   if (stillOpen.length === 0) {
-    if (allowApprove && !ownPullRequest) {
-      reviewEvent = "APPROVE";
-    } else if (allowApprove && ownPullRequest) {
+    if (approvePolicy && draft) {
+      logger.info("Skipping APPROVE review: draft pull requests are not approved.");
+    } else if (approvePolicy && (hasBlockedReasons || hasIncompleteReasons)) {
+      logger.info(`Skipping APPROVE review: analysis outcome is ${outcome}, not a complete pass.`);
+    } else if (approvePolicy && ownPullRequest) {
       logger.info("Skipping APPROVE review: PR\xD8TOCOL does not approve its own pull requests.");
+    } else if (approvePolicy) {
+      reviewEvent = "APPROVE";
     }
   } else if (requestThreshold !== null && currentForPolicy.some((item) => meetsSeverity(item.finding.severity, requestThreshold))) {
     reviewEvent = "REQUEST_CHANGES";
@@ -12544,7 +12915,7 @@ async function runReview(options) {
   const hasBlockingFindings = stillOpen.some(
     (item) => item.finding.severity === "critical" || item.finding.severity === "high"
   );
-  const reactionOutcome = stillOpen.length === 0 ? "clean" : hasBlockingFindings ? "changes_required" : "warning";
+  const reactionOutcome = stillOpen.length === 0 ? outcome === "passed" ? "clean" : "warning" : hasBlockingFindings ? "changes_required" : "warning";
   const finalReactionSetting = reactionOutcome === "clean" ? config.reactions.pull_requests.approved : reactionOutcome === "changes_required" ? config.reactions.pull_requests.denied : config.reactions.pull_requests.warning;
   const inlineComments = [];
   const inlineLimit = config.pull_requests.review.max_inline_comments;
@@ -12576,9 +12947,99 @@ async function runReview(options) {
     config,
     aiSummary,
     checkConclusion,
-    skippedSensitive
+    skippedSensitive,
+    outcome,
+    draft,
+    incompleteReasons,
+    blockedReasons,
+    headRepositoryNotes: context.headRepositoryNotes,
+    securitySensitiveChanges: context.securitySensitiveChanges,
+    skippedBinaryFiles: context.skippedBinaryFiles
   };
   let reviewBody = formatReviewSummary({ ...baseSummaryInput, reviewEvent });
+  let latestPull;
+  try {
+    latestPull = await client.getPullRequest(owner, repo, prNumber);
+  } catch (error) {
+    throw new Error(`Could not revalidate pull request #${prNumber} before publication: ${errorMessage(error)}`);
+  }
+  const latestSnapshot = validatePullSnapshot(latestPull, owner, repo, prNumber);
+  if (!latestSnapshot.ok) {
+    throw new Error(
+      `Pull request #${prNumber} target validation failed before publication: ${latestSnapshot.reason ?? "invalid pull request metadata"}`
+    );
+  }
+  if (latestPull.head.sha.toLowerCase() !== headSha.toLowerCase()) {
+    logger.info(
+      `Skipping review publication: head SHA changed from ${shortSha(headSha)} to ${shortSha(latestPull.head.sha)} during analysis.`
+    );
+    return {
+      skipped: true,
+      reason: `Pull request head changed from ${shortSha(headSha)} to ${shortSha(latestPull.head.sha)} during analysis; stale review results were not published. A fresh run for the current commit is required.`,
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...previousState ? { state: previousState } : {},
+      analysisComplete: false
+    };
+  }
+  if (Boolean(latestPull.draft) !== draft) {
+    logger.info("Skipping review publication: pull request draft status changed during analysis.");
+    return {
+      skipped: true,
+      reason: "Pull request draft status changed during analysis; stale review results were not published. A fresh run is required.",
+      findingsCount: 0,
+      openCount: 0,
+      newFindings: 0,
+      resolvedFindings: 0,
+      inlineComments: 0,
+      toolStatuses,
+      ...previousState ? { state: previousState } : {},
+      analysisComplete: false
+    };
+  }
+  if (reactionsEnabled) {
+    try {
+      const summary = await preparePrSummaryComment({
+        client,
+        owner,
+        repo,
+        prNumber,
+        trustedLogin,
+        headSha,
+        displayEmoji: reactionSettingEmoji(config.reactions.pull_requests.in_progress),
+        run: (previousState?.run ?? 0) + 1
+      });
+      summaryCommentId = summary.commentId;
+      reactionResult.summaryCommentId = summary.commentId;
+      if (summary.htmlUrl) reactionResult.summaryCommentUrl = summary.htmlUrl;
+      if (summary.authorLogin) reactionIdentities.push(summary.authorLogin);
+      try {
+        const sync = await syncCommentReactions({
+          client,
+          owner,
+          repo,
+          commentId: summary.commentId,
+          desiredSetting: config.reactions.pull_requests.in_progress,
+          removePrevious: config.reactions.pull_requests.remove_previous,
+          identities: reactionIdentities,
+          logger
+        });
+        reactionResult.inProgressReaction = sync.applied;
+        if (sync.appliedUserLogin) reactionIdentities.push(sync.appliedUserLogin);
+        if (sync.errors.length > 0) reactionResult.error = sync.errors.join("; ");
+      } catch (error) {
+        reactionResult.error = errorMessage(error);
+        logger.warn(`Could not apply in-progress reaction: ${errorMessage(error)}. The review will continue.`);
+      }
+    } catch (error) {
+      reactionResult.error = errorMessage(error);
+      logger.warn(`Could not create or update the PR\xD8TOCOL PR summary comment: ${errorMessage(error)}. The review will continue without reactions.`);
+    }
+  }
   let createdReview;
   try {
     createdReview = await client.createReview(owner, repo, prNumber, {
@@ -12628,8 +13089,8 @@ async function runReview(options) {
       conclusion: checkConclusion,
       completed_at: (/* @__PURE__ */ new Date()).toISOString(),
       output: {
-        title: openCount === 0 ? "PR\xD8TOCOL: no actionable findings" : `PR\xD8TOCOL: ${openCount} open finding(s)`,
-        summary: `Reviewed ${shortSha(headSha)}. Open: ${openCount} (critical ${counts.critical}, high ${counts.high}, medium ${counts.medium}, low ${counts.low}). Check threshold: ${checkThreshold}.`
+        title: outcome === "blocked" ? "PR\xD8TOCOL: analysis blocked" : outcome === "incomplete" ? "PR\xD8TOCOL: analysis incomplete" : openCount === 0 ? "PR\xD8TOCOL: no actionable findings" : `PR\xD8TOCOL: ${openCount} open finding(s)`,
+        summary: `Reviewed ${shortSha(headSha)}. Analysis outcome: ${outcome}${draft ? " (draft)" : ""}. Open: ${openCount} (critical ${counts.critical}, high ${counts.high}, medium ${counts.medium}, low ${counts.low}). Check threshold: ${checkThreshold}.${outcome === "blocked" || outcome === "incomplete" ? " Analysis was not complete; see the review summary for limits." : ""}`
       }
     });
   } catch (error) {
@@ -12637,6 +13098,7 @@ async function runReview(options) {
   }
   if (reactionsEnabled) {
     reactionResult.outcome = reactionOutcome;
+    reactionResult.analysisOutcome = outcome;
     reactionResult.statusEmoji = reactionSettingEmoji(finalReactionSetting);
     if (summaryCommentId !== void 0) {
       const reviewUrl = createdReview?.html_url && /^https?:\/\//i.test(createdReview.html_url) ? createdReview.html_url : void 0;
@@ -12655,6 +13117,10 @@ async function runReview(options) {
             changesRequired: checkConclusion === "failure" || reviewEvent === "REQUEST_CHANGES",
             counts: openSeverityCounts,
             openCount,
+            analysisOutcome: outcome,
+            draft,
+            incompleteReasons,
+            blockedReasons,
             ...reviewUrl ? { reviewUrl } : {}
           })
         );
@@ -12690,7 +13156,7 @@ async function runReview(options) {
   const newFindings = classified.filter((item) => item.state === "new" || item.state === "regression").length;
   const resolvedFindings = classified.filter((item) => item.state === "resolved").length;
   logger.info(
-    `Review posted: ${openCount} open, ${newFindings} new/regression, ${resolvedFindings} resolved, ${inlineComments.length} inline comment(s), check=${checkConclusion}.`
+    `Review posted: outcome=${outcome}${draft ? " draft" : ""}, ${openCount} open, ${newFindings} new/regression, ${resolvedFindings} resolved, ${inlineComments.length} inline comment(s), check=${checkConclusion}.`
   );
   return {
     skipped: false,
@@ -12704,6 +13170,12 @@ async function runReview(options) {
     inlineComments: inlineComments.length,
     aiStatus,
     state,
+    outcome,
+    analysisComplete: outcome === "passed" || outcome === "failed",
+    incompleteReasons,
+    blockedReasons,
+    draft,
+    headRepositoryNotes: context.headRepositoryNotes,
     reviewBody,
     ...createdReview?.html_url ? { reviewUrl: createdReview.html_url } : {},
     toolStatuses,
@@ -15289,8 +15761,8 @@ function appendSummary(path4, markdown) {
   } catch {
   }
 }
-function pullNumberFrom(payload, fallback) {
-  if (fallback !== void 0) return fallback;
+function pullNumberFrom(payload, fallback, eventName) {
+  if (eventName === "workflow_dispatch" && fallback !== void 0) return fallback;
   const pull = payload.pull_request;
   if (pull && typeof pull === "object" && typeof pull.number === "number") {
     return pull.number;
@@ -15349,15 +15821,34 @@ async function runAction(options = {}) {
   let prNumber;
   let issueNumber;
   let pushInfo = { branch: "", before: "", after: "", forced: false, deleted: false, initial: false, valid: false };
+  let pullEvent;
   const isPullEvent = eventName === "pull_request" || eventName === "pull_request_target";
-  const supportedPullActions = /* @__PURE__ */ new Set(["opened", "reopened", "synchronize", "ready_for_review"]);
+  const supportedPullActions = new Set(SUPPORTED_PULL_ACTIONS);
   if (requestedMode === "review") {
-    planned = "review";
-    prNumber = pullNumberFrom(payload, inputs.prNumber);
-    if (prNumber === void 0) {
-      if (eventName === "workflow_dispatch" && !inputs.prNumber) skipReason = "pr_number is required for a manual review.";
-      else skipReason = "No pull request number was found in the event or inputs.";
+    if (!["pull_request", "pull_request_target", "workflow_dispatch"].includes(eventName)) {
       planned = "skip";
+      skipReason = "Review mode requires a pull_request, pull_request_target, or workflow_dispatch event.";
+    } else {
+      planned = "review";
+      prNumber = pullNumberFrom(payload, inputs.prNumber, eventName);
+      if (prNumber === void 0) {
+        if (eventName === "workflow_dispatch" && !inputs.prNumber) skipReason = "pr_number is required for a manual review.";
+        else skipReason = "No pull request number was found in the event or inputs.";
+        planned = "skip";
+      } else if (isPullEvent) {
+        const envelope = validatePullEventEnvelope({
+          payload,
+          owner: repository.owner,
+          repo: repository.repo
+        });
+        if (!envelope.ok || envelope.prNumber === void 0) {
+          planned = "skip";
+          skipReason = envelope.reason ?? "Pull request event payload was not valid.";
+        } else {
+          pullEvent = envelope;
+          prNumber = envelope.prNumber;
+        }
+      }
     }
   } else if (requestedMode === "intelligence") {
     planned = "intelligence";
@@ -15390,15 +15881,22 @@ async function runAction(options = {}) {
     }
   } else if (isPullEvent) {
     if (supportedPullActions.has(action)) {
-      planned = "review";
-      prNumber = pullNumberFrom(payload, inputs.prNumber);
-      if (prNumber === void 0) {
+      const envelope = validatePullEventEnvelope({
+        payload,
+        owner: repository.owner,
+        repo: repository.repo
+      });
+      if (!envelope.ok || envelope.prNumber === void 0) {
         planned = "skip";
-        skipReason = "Pull request payload did not contain a number.";
+        skipReason = envelope.reason ?? "Pull request event payload was not valid.";
+      } else {
+        planned = "review";
+        pullEvent = envelope;
+        prNumber = envelope.prNumber;
       }
     } else {
       planned = "skip";
-      skipReason = `Pull request action "${action || "unknown"}" is not supported. Supported actions: opened, reopened, synchronize, ready_for_review.`;
+      skipReason = `Pull request action "${action || "unknown"}" is not supported. Supported actions: ${SUPPORTED_PULL_ACTIONS.join(", ")}.`;
     }
   } else if (eventName === "issues") {
     if (action === "opened") {
@@ -15453,22 +15951,37 @@ async function runAction(options = {}) {
     logger
   });
   let configRef = "";
-  let pullForConfig = null;
+  let validatedPull;
   if (planned === "review") {
     if (prNumber === void 0) throw new Error("Internal error: missing pull request number.");
-    if (isPullEvent) {
-      const pull = payload.pull_request;
-      const base = pull && typeof pull === "object" ? pull.base : void 0;
-      const baseSha = base && typeof base === "object" ? base.sha : void 0;
-      if (typeof baseSha === "string" && baseSha) configRef = baseSha;
-    }
-    if (!configRef) {
-      pullForConfig = await client.getPullRequest(repository.owner, repository.repo, prNumber);
-      configRef = pullForConfig.base.sha;
-      if (pullForConfig.head.sha) {
-        logger.debug(`Manual review target ${shortSha(pullForConfig.head.sha)} on base ${shortSha(configRef)}.`);
+    try {
+      validatedPull = await client.getPullRequest(repository.owner, repository.repo, prNumber);
+    } catch (error) {
+      if (error instanceof GitHubApiError && (error.status === 404 || error.status === 403)) {
+        const reason = `Could not retrieve pull request #${prNumber} from ${repository.owner}/${repository.repo}: ${errorMessage(error)}`;
+        logger.info(`Skipping: ${reason}`);
+        return { ok: true, mode: "skip", skipped: true, reason };
       }
+      throw error;
     }
+    const snapshot = validatePullSnapshot(validatedPull, repository.owner, repository.repo, prNumber);
+    if (!snapshot.ok) {
+      const reason = `Pull request #${prNumber} is not eligible for ${repository.owner}/${repository.repo}: ${snapshot.reason ?? "target validation failed"}`;
+      logger.info(`Skipping: ${reason}`);
+      return { ok: true, mode: "skip", skipped: true, reason };
+    }
+    if (pullEvent?.expectedHeadSha && validatedPull.head.sha.toLowerCase() !== pullEvent.expectedHeadSha.toLowerCase()) {
+      const reason = `Event head SHA ${shortSha(pullEvent.expectedHeadSha)} is no longer the current head ${shortSha(validatedPull.head.sha)} of pull request #${prNumber}; a newer event will review the current commit.`;
+      logger.info(`Skipping: ${reason}`);
+      return { ok: true, mode: "skip", skipped: true, reason };
+    }
+    configRef = validatedPull.base.sha;
+    if (pullEvent?.expectedBaseSha && validatedPull.base.sha.toLowerCase() !== pullEvent.expectedBaseSha.toLowerCase()) {
+      logger.debug(
+        `Base branch moved from ${shortSha(pullEvent.expectedBaseSha)} to ${shortSha(validatedPull.base.sha)}; using the current PR base commit for configuration.`
+      );
+    }
+    logger.debug(`Review target ${shortSha(validatedPull.head.sha)} on base ${shortSha(configRef)}.`);
   } else if (planned === "push") {
     configRef = pushInfo.after;
   } else {
@@ -15576,6 +16089,7 @@ async function runAction(options = {}) {
       prNumber,
       logger,
       forceReview: inputs.force,
+      ...validatedPull ? { initialPull: validatedPull } : {},
       ...inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {},
       env,
       secrets: allSecrets,
@@ -15593,6 +16107,8 @@ async function runAction(options = {}) {
       writeGitHubOutput(outputsPath, "ai_status", "not_run");
       writeGitHubOutput(outputsPath, "labels_applied", "");
       writeGitHubOutput(outputsPath, "report_path", "");
+      writeGitHubOutput(outputsPath, "analysis_outcome", "skipped");
+      writeGitHubOutput(outputsPath, "analysis_complete", "false");
       return { ok: true, mode: "skip", skipped: true, reason: review.reason, review };
     }
     const severityText = review.state ? (() => {
@@ -15605,6 +16121,7 @@ async function runAction(options = {}) {
         "## PR\xD8TOCOL Review",
         "",
         `- Pull request: #${prNumber} at \`${shortSha(review.state?.headSha ?? configRef)}\``,
+        `- Analysis outcome: \`${review.outcome ?? "passed"}\`${review.draft ? " \xB7 Draft" : ""}`,
         `- Open findings: ${review.openCount}${severityText ? ` (${severityText})` : ""}`,
         `- Review event: \`${review.reviewEvent ?? "COMMENT"}\` \xB7 Check: \`${review.checkConclusion ?? "success"}\``,
         `- AI: ${describeAIStatus2(review.aiStatus ?? { enabled: false, used: false, providers: [] })}`,
@@ -15618,6 +16135,8 @@ async function runAction(options = {}) {
     writeGitHubOutput(outputsPath, "ai_status", describeAIStatus2(review.aiStatus ?? { enabled: false, used: false, providers: [] }));
     writeGitHubOutput(outputsPath, "labels_applied", "");
     writeGitHubOutput(outputsPath, "report_path", "");
+    writeGitHubOutput(outputsPath, "analysis_outcome", review.outcome ?? "passed");
+    writeGitHubOutput(outputsPath, "analysis_complete", String(review.outcome !== "incomplete" && review.outcome !== "blocked"));
     if (review.reviewUrl) writeGitHubOutput(outputsPath, "review_url", review.reviewUrl);
     return { ok: true, mode: "review", skipped: false, review };
   }
