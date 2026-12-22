@@ -12501,9 +12501,10 @@ async function runSemgrep(input) {
     if (safeFiles.size === 0) {
       return { findings: [], status: { name: "semgrep", status: "skipped", detail: "No safe files to scan." } };
     }
+    const resolvedConfig = input.config.trim().toLowerCase() === "auto" ? "p/default" : input.config;
     const result = await runner(
       binary,
-      ["--json", "--quiet", "--metrics=off", "--disable-version-check", "--config", input.config, "."],
+      ["--json", "--quiet", "--metrics=off", "--disable-version-check", "--config", resolvedConfig, "."],
       { cwd: workspace, env, timeoutMs: input.timeoutMs }
     );
     if (result.error && result.exitCode === null && !result.stdout.trim()) {
@@ -12513,12 +12514,13 @@ async function runSemgrep(input) {
       };
     }
     if (!result.stdout.trim()) {
+      const stderrDetail = truncate(result.stderr.replace(/\s+/g, " ").trim(), 300);
       return {
         findings: [],
         status: {
           name: "semgrep",
           status: "failed",
-          detail: `Semgrep produced no JSON output (exit ${result.exitCode ?? "unknown"}).`
+          detail: `Semgrep produced no JSON output (exit ${result.exitCode ?? "unknown"}).${stderrDetail ? ` ${stderrDetail}` : ""}`
         }
       };
     }
