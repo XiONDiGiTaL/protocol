@@ -667,10 +667,23 @@ async function callChat(input: {
         if (result.ok) {
           const text = extractMessageText(result.data);
           if (!text.trim()) {
+            const firstChoice = Array.isArray(result.data.choices) ? result.data.choices[0] : undefined;
+            const finishReason =
+              firstChoice && typeof firstChoice === 'object' && 'finish_reason' in firstChoice
+                ? String((firstChoice as Record<string, unknown>).finish_reason ?? '')
+                : '';
+            const usage = isRecord(result.data.usage) ? result.data.usage : {};
+            const completionDetails = isRecord(usage.completion_tokens_details)
+              ? usage.completion_tokens_details
+              : {};
+            const reasoningTokens = Number(completionDetails.reasoning_tokens ?? 0);
+            const exhausted = finishReason === 'length';
             return {
               ok: false,
               outcome: 'invalid_response',
-              detail: 'Provider returned an empty completion.',
+              detail: exhausted
+                ? `Provider returned an empty completion because the output token limit was reached${Number.isFinite(reasoningTokens) && reasoningTokens > 0 ? ` (${reasoningTokens} reasoning tokens)` : ''} before final content. Increase max_output_tokens or reduce the context size.`
+                : 'Provider returned an empty completion.',
               cause: 'provider',
               attempts
             };

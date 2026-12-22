@@ -232,6 +232,51 @@ test('response_format is removed when a provider rejects JSON mode', async () =>
   }
 });
 
+test('empty NVIDIA completions caused by reasoning token exhaustion report the token limit', async () => {
+  const server = await startFakeAI({
+    models: [{ id: 'nvidia/nemotron-3.5-lightning-30b-a3b' }],
+    onChat: () => ({
+      raw: {
+        choices: [
+          {
+            message: { role: 'assistant', content: '', reasoning_content: 'long reasoning' },
+            finish_reason: 'length'
+          }
+        ],
+        usage: {
+          prompt_tokens: 7385,
+          completion_tokens: 6000,
+          completion_tokens_details: { reasoning_tokens: 6000 }
+        }
+      }
+    })
+  });
+  try {
+    const result = await completeStructured({
+      config: config({
+        provider: 'nvidia',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        priority: ['nvidia'],
+        fallback: [],
+        fallback_behavior: 'fail',
+        max_output_tokens: 6000
+      }),
+      env: { NVIDIA_API_KEY: 'nv-test-key', PROTOCOL_NVIDIA_BASE_URL: server.baseUrl },
+      system: 'system',
+      user: 'user',
+      validate: (value) => value
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.status.providers[0]?.outcome, 'invalid_response');
+    assert.equal(result.status.providers[0]?.cause, 'provider');
+    assert.match(String(result.status.providers[0]?.detail), /token limit/i);
+    assert.match(String(result.status.providers[0]?.detail), /6000 reasoning tokens/i);
+    assert.match(String(result.status.providers[0]?.detail), /Increase max_output_tokens/i);
+  } finally {
+    await server.close();
+  }
+});
+
 test('provider timeouts are reported clearly', async () => {
   const server = await startFakeAI({
     onChat: async () => {

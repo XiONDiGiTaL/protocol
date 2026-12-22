@@ -41,7 +41,7 @@ NVIDIA NIM uses the official OpenAI-compatible endpoint `https://integrate.api.n
 
 Verified Free Endpoint candidates in the current allowlist, in default `auto` order:
 
-1. `nvidia/nemotron-3.5-lightning-30b-a3b`: 1M token context, Reasoning Supported, Structured Output Supported, Free Endpoint Available. This is the default reasoning model. Reasoning tokens count against `max_output_tokens`, so use `max_output_tokens` of at least 6000 and `timeout_ms` of 120000 to 180000 for repository analysis.
+1. `nvidia/nemotron-3.5-lightning-30b-a3b`: 1M token context, Reasoning Supported, Structured Output Supported, Free Endpoint Available. This is the default reasoning model. Reasoning tokens count against `max_output_tokens` and are spent before the final JSON answer. A live probe with a 37k-character repository prompt used 6000 reasoning tokens with an empty final completion at `max_output_tokens: 6000`, then completed with `finish_reason: stop` at `max_output_tokens: 16000` (4431 reasoning tokens plus valid JSON). Use `max_output_tokens` of at least 16000 and `timeout_ms` of 180000 to 240000 for repository analysis. PRØTOCOL reports an empty completion at the token limit as an invalid response with a clear token-limit message rather than a successful analysis.
 2. `poolside/laguna-xs-2.1`: 262K token context, reasoning-capable coding model, Free Endpoint Available. NVIDIA's catalog marks Structured Output as not supported, but the JSON prompt works and PRØTOCOL retries without `response_format` if a provider rejects JSON mode. It is a faster, lower-reasoning-overhead alternative for review and push analysis.
 3. `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, and `moonshotai/kimi-k3.1-pro`: listed Free Endpoint alternatives. Account availability and latency can vary; test them with `/models` and a real request before relying on them.
 4. `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, and `stepfun-ai/step-5-preview`: additional known free-endpoint entries. Some have no structured output support or long reasoning latency; check the model card before selecting one.
@@ -60,8 +60,8 @@ pull_requests:
     priority: [nvidia]
     fallback: []
     fallback_behavior: fail
-    timeout_ms: 180000
-    max_output_tokens: 6000
+    timeout_ms: 240000
+    max_output_tokens: 16000
     max_context_chars: 90000
     providers:
       nvidia:
