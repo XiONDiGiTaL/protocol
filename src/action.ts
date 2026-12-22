@@ -13,6 +13,7 @@ import { Logger } from './logger.js';
 import { runReview } from './review.js';
 import { runPush } from './push.js';
 import { runIssueIntelligence } from './issues.js';
+import { runIssueTriageFlow } from './triage.js';
 import { runRepositoryIntelligence } from './intelligence.js';
 import { AIProviderManager, describeAIStatus } from './ai/provider.js';
 import type { ProcessRunner } from './static/semgrep.js';
@@ -26,8 +27,8 @@ import {
   writeGitHubOutput
 } from './util.js';
 
-export type ActionMode = 'auto' | 'review' | 'issues' | 'intelligence' | 'push';
-export type ActionRunMode = 'review' | 'issues' | 'intelligence' | 'push' | 'skip';
+export type ActionMode = 'auto' | 'review' | 'issues' | 'triage' | 'intelligence' | 'push';
+export type ActionRunMode = 'review' | 'issues' | 'triage' | 'intelligence' | 'push' | 'skip';
 
 export interface RunActionOptions {
   env?: NodeJS.ProcessEnv;
@@ -53,6 +54,7 @@ export interface RunActionResult {
   review?: Awaited<ReturnType<typeof runReview>>;
   push?: Awaited<ReturnType<typeof runPush>>;
   issues?: Awaited<ReturnType<typeof runIssueIntelligence>>;
+  triage?: Awaited<ReturnType<typeof runIssueTriageFlow>>;
   intelligence?: Awaited<ReturnType<typeof runRepositoryIntelligence>>;
 }
 
@@ -79,6 +81,7 @@ function readInputs(env: NodeJS.ProcessEnv): {
   aiKey: string;
   mode: ActionMode;
   prNumber?: number;
+  issueNumber?: number;
   configPath: string;
   force: boolean;
   aiProvider: string;
@@ -86,8 +89,8 @@ function readInputs(env: NodeJS.ProcessEnv): {
   repository: string;
 } {
   const rawMode = (env.INPUT_MODE ?? 'auto').trim().toLowerCase();
-  if (!['auto', 'review', 'issues', 'intelligence', 'push'].includes(rawMode)) {
-    throw new Error('mode must be one of: auto, review, issues, intelligence, push.');
+  if (!['auto', 'review', 'issues', 'triage', 'intelligence', 'push'].includes(rawMode)) {
+    throw new Error('mode must be one of: auto, review, issues, triage, intelligence, push.');
   }
   const mode = rawMode as ActionMode;
   return {
@@ -95,6 +98,7 @@ function readInputs(env: NodeJS.ProcessEnv): {
     aiKey: env.INPUT_AI_API_KEY ?? '',
     mode,
     prNumber: parseInteger(env.INPUT_PR_NUMBER),
+    issueNumber: parseInteger(env.INPUT_ISSUE_NUMBER),
     configPath: env.INPUT_CONFIG_PATH ?? '.github/protocol.yml',
     force: parseBoolean(env.INPUT_FORCE, false),
     aiProvider: (env.INPUT_AI_PROVIDER ?? '').trim(),
@@ -163,7 +167,7 @@ async function loadConfig(input: {
 
 function normalizeMode(input: string): ActionMode {
   const normalized = input.trim().toLowerCase();
-  return (['auto', 'review', 'issues', 'intelligence', 'push'].includes(normalized) ? normalized : 'auto') as ActionMode;
+  return (['auto', 'review', 'issues', 'triage', 'intelligence', 'push'].includes(normalized) ? normalized : 'auto') as ActionMode;
 }
 
 function appendSummary(path: string | undefined, markdown: string): void {
@@ -239,6 +243,9 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   if (inputs.prNumber !== undefined && (!Number.isInteger(inputs.prNumber) || inputs.prNumber <= 0)) {
     throw new Error('pr_number must be a positive integer.');
   }
+  if (inputs.issueNumber !== undefined && (!Number.isInteger(inputs.issueNumber) || inputs.issueNumber <= 0)) {
+    throw new Error('issue_number must be a positive integer.');
+  }
   if (inputs.aiProvider && !/^[a-z][a-z0-9_-]*$/i.test(inputs.aiProvider)) {
     throw new Error('ai_provider contains unsupported characters.');
   }
@@ -250,7 +257,7 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
   const repository = parseRepository(inputs.repository || env.INPUT_REPOSITORY || env.GITHUB_REPOSITORY);
   const apiBaseUrl = env.PROTOCOL_GITHUB_API_URL ?? env.GITHUB_API_URL ?? 'https://api.github.com';
 
-  let planned: 'review' | 'issues' | 'intelligence' | 'push' | 'skip' = 'skip';
+  let planned: 'review' | 'issues' | 'triage' | 'intelligence' | 'push' | 'skip' = 'skip';
   let skipReason = '';
   let prNumber: number | undefined;
   let issueNumber: number | undefined;
@@ -301,6 +308,28 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
         planned = 'skip';
         skipReason = 'Issue event payload did not contain an issue number.';
       }
+    }
+  } else if (requestedMode === 'triage') {
+    const payloadInputs = payload.inputs && typeof payload.inputs === 'object' ? (payload.inputs as Record<string, unknown>) : {};
+    const payloadIssue = payload.issue;
+    const fromPayload =
+      payloadIssue && typeof payloadIssue === 'object' && typeof (payloadIssue as Record<string, unknown>).number === 'number'
+        ? ((payloadIssue as Record<string, unknown>).number as number)
+        : undefined;
+    const fromDispatch =
+      typeof payloadInputs.issue_number === 'string' || typeof payloadInputs.issue_number === 'number'
+        ? Number(payloadInputs.issue_number)
+        : undefined;
+    issueNumber = inputs.issueNumber ?? fromDispatch ?? fromPayload;
+    const eventAllowed = eventName === 'workflow_dispatch' || (eventName === 'issues' && action === 'opened');
+    if (!eventAllowed) {
+      planned = 'skip';
+      skipReason = 'Triage mode requires workflow_dispatch with issue_number or an issues.opened event.';
+    } else if (issueNumber === undefined || !Number.isInteger(issueNumber) || issueNumber <= 0) {
+      planned = 'skip';
+      skipReason = 'issue_number is required for triage mode.';
+    } else {
+      planned = 'triage';
     }
   } else if (requestedMode === 'push' || eventName === 'push') {
     if (eventName !== 'push') {
@@ -365,6 +394,19 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     } else if (dispatchInput.trim().toLowerCase() === 'issues') {
       planned = 'skip';
       skipReason = 'Manual issue classification is disabled. PRØTOCOL classifies only newly opened issues.';
+    } else if (dispatchInput.trim().toLowerCase() === 'triage') {
+      const dispatchIssue =
+        typeof payloadInputs.issue_number === 'string' || typeof payloadInputs.issue_number === 'number'
+          ? Number(payloadInputs.issue_number)
+          : undefined;
+      const candidateIssue = inputs.issueNumber ?? dispatchIssue;
+      if (candidateIssue === undefined || !Number.isInteger(candidateIssue) || candidateIssue <= 0) {
+        planned = 'skip';
+        skipReason = 'issue_number is required for triage mode.';
+      } else {
+        planned = 'triage';
+        issueNumber = candidateIssue;
+      }
     } else if (normalizeMode(dispatchInput) === 'intelligence') {
       planned = 'intelligence';
     } else if (dispatchPr !== undefined && Number.isInteger(dispatchPr) && dispatchPr > 0) {
@@ -646,6 +688,74 @@ export async function runAction(options: RunActionOptions = {}): Promise<RunActi
     writeGitHubOutput(outputsPath, 'labels_applied', issues.labelsClassified.join(','));
     writeGitHubOutput(outputsPath, 'report_path', '');
     return { ok: true, mode: 'issues', skipped: issues.skipped, ...(issues.reason ? { reason: issues.reason } : {}), labelsApplied: issues.labelsClassified, issues };
+  }
+
+  if (planned === 'triage') {
+    if (issueNumber === undefined) throw new Error('Internal error: missing issue number.');
+    const triage = await runIssueTriageFlow({
+      client,
+      config,
+      owner: repository.owner,
+      repo: repository.repo,
+      issueNumber,
+      logger,
+      stateDir: options.stateDir ?? env.PROTOCOL_STATE_DIR ?? '.protocol-state',
+      ...(options.reportPath ? { reportPath: options.reportPath } : {}),
+      ...(inputs.aiKey ? { apiKeyInput: inputs.aiKey } : {}),
+      env,
+      secrets: allSecrets,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+      ...(options.sleepFn ? { sleepFn: options.sleepFn } : {}),
+      ...(options.now ? { now: options.now } : {}),
+      aiManager
+    });
+    const aiLabel = triage.aiStatus ? describeAIStatus(triage.aiStatus) : 'not_run';
+    const triageStatus = triage.skipped
+      ? 'skipped'
+      : triage.analysisComplete
+        ? 'completed'
+        : triage.aiStatus && !triage.aiStatus.enabled
+          ? 'disabled'
+          : triage.aiStatus?.providers.some((provider) => provider.outcome === 'invalid_response' && provider.cause === 'protocol')
+            ? 'failed'
+            : triage.reason && !triage.reportPath
+              ? 'failed'
+              : 'unavailable';
+    appendSummary(
+      summaryPath,
+      triage.skipped
+        ? [
+            '## PRØTOCOL Issue Triage',
+            '',
+            `- Issue: #${issueNumber}`,
+            `- Status: skipped - ${triage.reason ?? 'no reason given'}`
+          ].join('\n')
+        : (triage.markdown ?? [
+            '## PRØTOCOL Issue Triage',
+            '',
+            `- Issue: #${issueNumber}`,
+            `- Status: ${triageStatus}${triage.reason ? ` - ${triage.reason}` : ''}`,
+            `- AI: ${aiLabel}`
+          ].join('\n'))
+    );
+    writeGitHubOutput(outputsPath, 'findings_count', '0');
+    writeGitHubOutput(outputsPath, 'open_count', '0');
+    writeGitHubOutput(outputsPath, 'review_event', '');
+    writeGitHubOutput(outputsPath, 'check_conclusion', '');
+    writeGitHubOutput(outputsPath, 'ai_status', aiLabel);
+    writeGitHubOutput(outputsPath, 'labels_applied', '');
+    writeGitHubOutput(outputsPath, 'report_path', triage.reportPath ?? '');
+    writeGitHubOutput(outputsPath, 'analysis_outcome', triage.outcome ?? triageStatus);
+    writeGitHubOutput(outputsPath, 'analysis_complete', String(triage.analysisComplete));
+    writeGitHubOutput(outputsPath, 'triage_status', triageStatus);
+    writeGitHubOutput(outputsPath, 'triage_outcome', triage.outcome ?? '');
+    return {
+      ok: true,
+      mode: triage.skipped ? 'skip' : 'triage',
+      skipped: triage.skipped,
+      ...(triage.reason ? { reason: triage.reason } : {}),
+      triage
+    };
   }
 
   const intelligence = await runRepositoryIntelligence({

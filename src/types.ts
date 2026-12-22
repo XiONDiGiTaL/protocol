@@ -2,6 +2,7 @@ export type Severity = 'critical' | 'high' | 'medium' | 'low';
 export type Category = 'correctness' | 'security' | 'performance' | 'maintainability' | 'testing';
 export type FindingSource = 'deterministic' | 'ai';
 export type FindingClassification = 'confirmed' | 'advisory';
+export type FindingVerification = 'verified' | 'unverified';
 export type ReviewPolicy = 'comment' | 'approve_when_clean' | 'request_changes';
 export const SEVERITIES: readonly Severity[] = ['critical', 'high', 'medium', 'low'];
 export const CATEGORIES: readonly Category[] = [
@@ -49,6 +50,7 @@ export interface ProviderStatus {
 export interface AIStatus {
   enabled: boolean;
   used: boolean;
+  skipped?: boolean;
   detail?: string;
   providers: ProviderStatus[];
 }
@@ -69,6 +71,7 @@ export interface RawFinding {
   ruleId?: string;
   evidence?: string;
   classification?: FindingClassification;
+  verification?: FindingVerification;
 }
 
 export interface Finding extends RawFinding {
@@ -101,6 +104,7 @@ export interface ReviewStateFinding {
   status: 'open' | 'resolved' | 'false_positive';
   regression?: boolean;
   classification?: FindingClassification;
+  verification?: FindingVerification;
 }
 
 export type ReviewOutcome = 'passed' | 'failed' | 'blocked' | 'incomplete';
@@ -189,6 +193,8 @@ export interface PullRequestInfo {
   additions?: number;
   deletions?: number;
   labels?: Array<{ name: string }>;
+  merged_at?: string | null;
+  merged?: boolean;
 }
 
 export interface PullRequestFile {

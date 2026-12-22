@@ -102,13 +102,14 @@ export const GROQ_FREE_CANDIDATES = [
 // catalog marks as free endpoints, and fails closed for unverified IDs.
 export const NVIDIA_FREE_CANDIDATES = [
   'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'poolside/laguna-xs-2.1',
   'minimaxai/minimax-m3.1-flash',
   'z-ai/glm-5.3-flash',
+  'moonshotai/kimi-k3.1-pro',
   'nvidia/nemotron-3.5-super-vl-120b-a12b',
   'nvidia/nemotron-3-ultra-550b-a55b',
   'nvidia/nemotron-3.5-bolt-e4b',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  'poolside/laguna-xs-2.1',
   'stepfun-ai/step-5-preview'
 ] as const;
 
@@ -666,10 +667,23 @@ async function callChat(input: {
         if (result.ok) {
           const text = extractMessageText(result.data);
           if (!text.trim()) {
+            const firstChoice = Array.isArray(result.data.choices) ? result.data.choices[0] : undefined;
+            const finishReason =
+              firstChoice && typeof firstChoice === 'object' && 'finish_reason' in firstChoice
+                ? String((firstChoice as Record<string, unknown>).finish_reason ?? '')
+                : '';
+            const usage = isRecord(result.data.usage) ? result.data.usage : {};
+            const completionDetails = isRecord(usage.completion_tokens_details)
+              ? usage.completion_tokens_details
+              : {};
+            const reasoningTokens = Number(completionDetails.reasoning_tokens ?? 0);
+            const exhausted = finishReason === 'length';
             return {
               ok: false,
               outcome: 'invalid_response',
-              detail: 'Provider returned an empty completion.',
+              detail: exhausted
+                ? `Provider returned an empty completion because the output token limit was reached${Number.isFinite(reasoningTokens) && reasoningTokens > 0 ? ` (${reasoningTokens} reasoning tokens)` : ''} before final content. Increase max_output_tokens or reduce the context size.`
+                : 'Provider returned an empty completion.',
               cause: 'provider',
               attempts
             };
@@ -1109,6 +1123,7 @@ export async function completeStructured<T>(options: CompleteOptions<T>): Promis
 export function describeAIStatus(status: AIStatus): string {
   if (!status.enabled) return 'AI disabled';
   if (status.used) return 'AI available';
+  if (status.skipped) return 'AI skipped';
   return status.providers.some((provider) => provider.outcome === 'rate_limited')
     ? 'AI unavailable (provider rate limit)'
     : 'AI unavailable';

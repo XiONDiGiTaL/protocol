@@ -1,6 +1,6 @@
 # Free AI Providers
 
-PRØTOCOL performs AI-assisted review, issue classification, and repository intelligence only through its central free AI provider manager. It runs entirely inside GitHub Actions. There is no VPS, persistent service, credit system, local model requirement, or GitHub Models dependency.
+PRØTOCOL performs AI-assisted review, issue classification, issue triage, and repository intelligence only through its central free AI provider manager. It runs entirely inside GitHub Actions. There is no VPS, persistent service, credit system, local model requirement, or GitHub Models dependency.
 
 AI is optional for PR review and repository intelligence, and required for issue classification. Deterministic checks, labels safety guards, review posting, history, and check runs continue when no key is configured, a provider is down, or a rate limit is reached.
 
@@ -34,6 +34,54 @@ pull_requests:
 ```
 
 The first enabled provider is primary. `fallback` remains supported for older configurations: when `priority` is omitted, PRØTOCOL uses `[provider, ...fallback]`. `fallback_behavior: next_provider` (default) tries the next eligible provider after a failure; `fallback_behavior: fail` stops after the first failed provider.
+
+### NVIDIA NIM model selection
+
+NVIDIA NIM uses the official OpenAI-compatible endpoint `https://integrate.api.nvidia.com/v1/chat/completions` with `Authorization: Bearer $NVIDIA_API_KEY`. `/models` in this API lists models available to the account, but it does not expose pricing or a free-endpoint marker. PRØTOCOL therefore verifies every model against its known Free Endpoint allowlist in addition to `/models`. Appearing in `/models` does not make a model free.
+
+Verified Free Endpoint candidates in the current allowlist, in default `auto` order:
+
+1. `nvidia/nemotron-3.5-lightning-30b-a3b`: 1M token context, Reasoning Supported, Structured Output Supported, Free Endpoint Available. This is the default reasoning model. Reasoning tokens count against `max_output_tokens` and are spent before the final JSON answer. Live probes show that the reasoning budget varies with prompt size: a 37k-character repository prompt completed at `max_output_tokens: 16000` after 4431 reasoning tokens, but the same cap was exhausted by 16000 reasoning tokens with an empty final completion on a full multi-file review prompt. Use `max_output_tokens: 32000` (the configuration maximum) and `timeout_ms: 300000` for full repository analysis with this model. For faster, lower-variance PR review, override only the review operation with `poolside/laguna-xs-2.1`. PRØTOCOL reports an empty completion at the token limit as an invalid response with a clear token-limit message rather than a successful analysis.
+2. `poolside/laguna-xs-2.1`: 262K token context, coding model, Free Endpoint Available. A live probe with a 37k-character prompt completed in about 50 seconds with 0 reasoning tokens and valid JSON. NVIDIA's catalog marks Structured Output as not supported, but the JSON prompt works and PRØTOCOL retries without `response_format` if a provider rejects JSON mode. It is a faster, lower-variance choice for PR review; configure it globally or as an `operations.review.model` override.
+3. `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, and `moonshotai/kimi-k3.1-pro`: additional entries that NVIDIA's catalog lists as Free Endpoints and that remain in the allowlist for explicit use. In our live probes these models did not complete within 170 seconds, so they are not live-verified responsive and are not recommended for automatic selection. `auto` checks the live-verified responsive models first; requests to slower candidates are still bounded by `timeout_ms` and fail transparently.
+4. `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, and `stepfun-ai/step-5-preview`: additional catalog-listed free-endpoint entries. Availability, structured output support, and latency vary; test them with `/models` and a real request before selecting one.
+
+`qwen/qwen4-35b-a3b` is intentionally not in the free allowlist. It appears in some accounts' `/models` responses, but NVIDIA's catalog marks it as a Partner Endpoint only, not a Free Endpoint. Free-only mode blocks it with `paid_model_blocked` instead of treating account availability as free access.
+
+Select a model in repository configuration without source changes:
+
+```yaml
+pull_requests:
+  ai:
+    enabled: true
+    free_only: true
+    provider: nvidia
+    model: nvidia/nemotron-3.5-lightning-30b-a3b
+    priority: [nvidia]
+    fallback: []
+    fallback_behavior: fail
+    timeout_ms: 300000
+    max_output_tokens: 32000
+    max_context_chars: 90000
+    providers:
+      nvidia:
+        enabled: true
+        model: nvidia/nemotron-3.5-lightning-30b-a3b
+    operations:
+      review:
+        enabled: true
+        model: poolside/laguna-xs-2.1   # fast, low-variance PR review override
+      triage:
+        enabled: true
+      issues:
+        enabled: true
+      push:
+        enabled: true
+      intelligence:
+        enabled: true
+```
+
+Use `providers.nvidia.model` to set the provider default, `pull_requests.ai.model` to set the primary model, or `operations.<operation>.model` to override one operation. Use `providers.nvidia.base_url` or `base_url` to point at another OpenAI-compatible NVIDIA NIM endpoint. Use `providers.nvidia.api_key_env` for a different secret name. Manual `workflow_dispatch` runs can pass the action inputs `ai_provider` and `ai_model` when the workflow exposes them.
 
 ## Get free API keys
 
@@ -104,7 +152,7 @@ Free-only enforcement is mandatory. `free_only` must be `true`, and `allow_paid_
 - **OpenRouter explicit other ID**: fetches `/models`. If the model is free, it is used. If paid, it reports `paid_model_blocked`. If absent, it reports `model_unavailable`. If the model list cannot be retrieved, it fails closed with `paid_model_blocked`.
 - **Groq `auto`**: fetches `/models` and chooses the first available model from the built-in known free-tier list: `llama-3.3-70b-versatile`, `openai/gpt-oss-120b`, `openai/gpt-oss-20b`, `llama-3.1-8b-instant`, `qwen/qwen3-32b`, `deepseek-r1-distill-llama-70b`, `gemma2-9b-it`, and `mixtral-8x7b-32768`. Groq's OpenAI-compatible API does not expose an account free-tier marker, so PRØTOCOL only accepts this known list.
 - **Groq explicit model**: must be in the known free-tier list and present in `/models`. Unknown or unavailable models fail closed with `paid_model_blocked` or `model_unavailable`.
-- **NVIDIA `auto`**: fetches `/models` and chooses the first available model from the built-in known free-endpoint list: `nvidia/nemotron-3.5-lightning-30b-a3b`, `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, `poolside/laguna-xs-2.1`, and `stepfun-ai/step-5-preview`. NVIDIA's OpenAI-compatible `/models` endpoint does not expose pricing or a free marker, so PRØTOCOL only accepts this known free-endpoint list.
+- **NVIDIA `auto`**: fetches `/models` and chooses the first available model from the built-in known free-endpoint list: `nvidia/nemotron-3.5-lightning-30b-a3b`, `poolside/laguna-xs-2.1`, `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, `moonshotai/kimi-k3.1-pro`, `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, and `stepfun-ai/step-5-preview`. NVIDIA's OpenAI-compatible `/models` endpoint does not expose pricing or a free marker, so PRØTOCOL only accepts this known free-endpoint list. Partner-only models such as `qwen/qwen4-35b-a3b` are not on the list and fail closed with `paid_model_blocked`.
 - **NVIDIA explicit model**: must be in the known free-endpoint list and present in `/models`. Unknown or unavailable models fail closed with `paid_model_blocked` or `model_unavailable`. If `/models` cannot be retrieved, it reports `error`.
 - **Custom endpoint**: no automatic model selection. Remote endpoints require `providers.custom.free_confirmed: true`; localhost endpoints are allowed for local testing. Unconfirmed remote endpoints fail closed with `unverified_model_blocked`. Only set `free_confirmed: true` for an endpoint you know provides free inference; PRØTOCOL cannot verify its pricing.
 
@@ -122,7 +170,7 @@ HTTP 401/403 responses are reported as authentication/configuration failures. PR
 
 ## Per-operation settings
 
-The shared AI block configures `review`, `issues`, and `intelligence` operations, each with its own settings:
+The shared AI block configures `review`, `issues`, `triage`, `push`, and `intelligence` operations, each with its own settings:
 
 ```yaml
 pull_requests:
@@ -153,6 +201,8 @@ pull_requests:
       issues:
         enabled: true
         model: auto
+      triage:
+        enabled: true
       intelligence:
         enabled: true
         max_output_tokens: 2500
@@ -164,6 +214,7 @@ All AI-assisted operations use the manager:
 
 - **PR review**: returns validated findings; inline finding explanations come from the same validated review response, with no extra paid or duplicate request.
 - **Issue classification**: returns label suggestions; PRØTOCOL applies labels with deterministic confidence and existing-label rules.
+- **Issue triage**: performs read-only intake, classification, repository investigation, AI evaluation, reference verification, outcome selection, and reporting. It never closes, relabels, edits, or comments on issues. Every AI hypothesis and solution is marked unverified; PRØTOCOL independently validates cited file paths, line bounds, and references and downgrades unsupported duplicate or already-resolved claims.
 - **Repository intelligence**: produces optional advisory insights for the report. Deterministic report sections remain complete when AI is unavailable.
 
 ## Retries, timeouts, health, caching, and concurrency
@@ -228,12 +279,29 @@ PRØTOCOL's review, issue classification, and repository intelligence code only 
 
 ## Status reporting
 
-Review summaries, issue results, intelligence reports, and step summaries include a plain-language status:
+Review summaries, triage reports, issue results, intelligence reports, and step summaries use explicit status labels:
 
-- `AI available`
-- `AI disabled`
-- `AI unavailable (provider rate limit)`
-- `AI unavailable`
+- `completed with findings` or `completed with no findings` when AI produced a validated result
+- `skipped` when a stage did not run because there were no applicable changed files or the operation is disabled
+- `disabled` when the feature is off in configuration
+- `unavailable` for missing credentials, authentication failures, rate limits, timeouts, or provider outages
+- `failed` when a provider response failed PRØTOCOL validation
+
+Action outputs use the plain-language forms `AI available`, `AI disabled`, `AI skipped`, `AI unavailable (provider rate limit)`, and `AI unavailable`, while reports include the provider, model, per-provider outcome, and reason. A successful AI run with zero findings is never reported as skipped or unavailable, and a skipped or unavailable stage is never reported as a successful review.
+
+## Explicit opt-in live integration test
+
+Routine tests never call NVIDIA or another hosted AI provider. To verify real connectivity, authentication, the official endpoint, and structured response validation, run the explicit live test locally or in a manual workflow job:
+
+```bash
+PROTOCOL_LIVE_NVIDIA=1 \
+PROTOCOL_LIVE_NVIDIA_KEY_FILE=/path/to/key.txt \
+npm run test:live:nvidia
+```
+
+The script reads the key from the named file (or `NVIDIA_API_KEY`), never prints it, calls `https://integrate.api.nvidia.com/v1` through PRØTOCOL's provider manager, and validates the response with the review output validator. Set `PROTOCOL_LIVE_NVIDIA_MODEL` to test a different free-endpoint model. CI and `npm test` do not run this script.
+
+## Local test overrides
 
 ## Local test overrides
 

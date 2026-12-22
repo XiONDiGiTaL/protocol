@@ -232,6 +232,51 @@ test('response_format is removed when a provider rejects JSON mode', async () =>
   }
 });
 
+test('empty NVIDIA completions caused by reasoning token exhaustion report the token limit', async () => {
+  const server = await startFakeAI({
+    models: [{ id: 'nvidia/nemotron-3.5-lightning-30b-a3b' }],
+    onChat: () => ({
+      raw: {
+        choices: [
+          {
+            message: { role: 'assistant', content: '', reasoning_content: 'long reasoning' },
+            finish_reason: 'length'
+          }
+        ],
+        usage: {
+          prompt_tokens: 7385,
+          completion_tokens: 6000,
+          completion_tokens_details: { reasoning_tokens: 6000 }
+        }
+      }
+    })
+  });
+  try {
+    const result = await completeStructured({
+      config: config({
+        provider: 'nvidia',
+        model: 'nvidia/nemotron-3.5-lightning-30b-a3b',
+        priority: ['nvidia'],
+        fallback: [],
+        fallback_behavior: 'fail',
+        max_output_tokens: 6000
+      }),
+      env: { NVIDIA_API_KEY: 'nv-test-key', PROTOCOL_NVIDIA_BASE_URL: server.baseUrl },
+      system: 'system',
+      user: 'user',
+      validate: (value) => value
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.status.providers[0]?.outcome, 'invalid_response');
+    assert.equal(result.status.providers[0]?.cause, 'provider');
+    assert.match(String(result.status.providers[0]?.detail), /token limit/i);
+    assert.match(String(result.status.providers[0]?.detail), /6000 reasoning tokens/i);
+    assert.match(String(result.status.providers[0]?.detail), /Increase max_output_tokens/i);
+  } finally {
+    await server.close();
+  }
+});
+
 test('provider timeouts are reported clearly', async () => {
   const server = await startFakeAI({
     onChat: async () => {
@@ -397,7 +442,10 @@ test('NVIDIA free-only model checks select a known free endpoint and block unver
   const server = await startFakeAI({
     models: [
       { id: 'nvidia/new-unverified-model' },
-      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
+      { id: 'qwen/qwen4-35b-a3b' },
+      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+      { id: 'poolside/laguna-xs-2.1' },
+      { id: 'moonshotai/kimi-k3.1-pro' }
     ],
     onChat: () => ({ content: VALID })
   });
@@ -438,6 +486,19 @@ test('NVIDIA free-only model checks select a known free endpoint and block unver
     assert.equal(blocked.ok, false);
     assert.equal(blocked.status.providers[0]?.outcome, 'paid_model_blocked');
     assert.match(String(blocked.status.providers[0]?.detail), /known NVIDIA free-endpoint model list/);
+
+    // Qwen4 is listed on this account but is a Partner Endpoint, not a Free Endpoint.
+    // Free-only enforcement must reject it instead of treating account availability as free access.
+    const partnerOnly = await completeStructured({
+      config: config({ provider: 'nvidia', model: 'qwen/qwen4-35b-a3b' }),
+      env,
+      system: 'system',
+      user: 'nvidia partner only',
+      validate: (value) => value
+    });
+    assert.equal(partnerOnly.ok, false);
+    assert.equal(partnerOnly.status.providers[0]?.outcome, 'paid_model_blocked');
+    assert.match(String(partnerOnly.status.providers[0]?.detail), /known NVIDIA free-endpoint model list/);
 
     const unavailable = await completeStructured({
       config: config({ provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }),

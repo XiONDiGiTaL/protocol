@@ -22,11 +22,15 @@ inputs:
     required: false
     default: ''
   mode:
-    description: 'auto, review, issues, intelligence, or push. Issue classification is rejected outside issues.opened events. Push analysis requires a push event.'
+    description: 'auto, review, issues, triage, intelligence, or push. Issue classification is rejected outside issues.opened events. Push analysis requires a push event. Triage is read-only and requires workflow_dispatch with issue_number or an issues.opened event.'
     required: false
     default: 'auto'
   pr_number:
     description: 'Pull request number for a manual review via workflow_dispatch.'
+    required: false
+    default: ''
+  issue_number:
+    description: 'Issue number for a manual read-only triage via workflow_dispatch.'
     required: false
     default: ''
   config_path:
@@ -60,7 +64,11 @@ outputs:
   push_commit_sha:
     description: 'Resulting commit SHA analyzed in push mode.'
   analysis_outcome:
-    description: 'Review outcome: passed, failed, blocked, incomplete, or skipped. Passed means all configured checks ran and passed; it is not an approval.'
+    description: 'Review outcome: passed, failed, blocked, incomplete, or skipped. Triage outcome or status for triage mode. Passed means all configured checks ran and passed; it is not an approval.'
+  triage_status:
+    description: 'Triage status: completed, unavailable, failed, disabled, or skipped.'
+  triage_outcome:
+    description: 'Read-only AI triage outcome when triage completed, otherwise empty.'
   analysis_complete:
     description: 'true when analysis covered the complete range, files, and configured stages (passed or failed); false for blocked, incomplete, or skipped analysis.'
   check_run_id:
