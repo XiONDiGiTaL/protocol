@@ -41,8 +41,8 @@ async function main(): Promise<void> {
     return;
   }
   const model = (process.env.PROTOCOL_LIVE_NVIDIA_MODEL ?? 'nvidia/nemotron-3.5-lightning-30b-a3b').trim();
-  const timeoutMs = Number(process.env.PROTOCOL_LIVE_NVIDIA_TIMEOUT_MS ?? 240_000);
-  const maxTokens = Number(process.env.PROTOCOL_LIVE_NVIDIA_MAX_TOKENS ?? 16_000);
+  const timeoutMs = Number(process.env.PROTOCOL_LIVE_NVIDIA_TIMEOUT_MS ?? 300_000);
+  const maxTokens = Number(process.env.PROTOCOL_LIVE_NVIDIA_MAX_TOKENS ?? 32_000);
   const config = validateConfig({
     repository_guidance:
       'This is a live connectivity check for PRØTOCOL. Review the small TypeScript change for a real boundary-check defect and return one evidence-backed finding if present.',

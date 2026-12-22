@@ -41,8 +41,8 @@ NVIDIA NIM uses the official OpenAI-compatible endpoint `https://integrate.api.n
 
 Verified Free Endpoint candidates in the current allowlist, in default `auto` order:
 
-1. `nvidia/nemotron-3.5-lightning-30b-a3b`: 1M token context, Reasoning Supported, Structured Output Supported, Free Endpoint Available. This is the default reasoning model. Reasoning tokens count against `max_output_tokens` and are spent before the final JSON answer. A live probe with a 37k-character repository prompt used 6000 reasoning tokens with an empty final completion at `max_output_tokens: 6000`, then completed with `finish_reason: stop` at `max_output_tokens: 16000` (4431 reasoning tokens plus valid JSON). Use `max_output_tokens` of at least 16000 and `timeout_ms` of 180000 to 240000 for repository analysis. PRØTOCOL reports an empty completion at the token limit as an invalid response with a clear token-limit message rather than a successful analysis.
-2. `poolside/laguna-xs-2.1`: 262K token context, reasoning-capable coding model, Free Endpoint Available. NVIDIA's catalog marks Structured Output as not supported, but the JSON prompt works and PRØTOCOL retries without `response_format` if a provider rejects JSON mode. It is a faster, lower-reasoning-overhead alternative for review and push analysis.
+1. `nvidia/nemotron-3.5-lightning-30b-a3b`: 1M token context, Reasoning Supported, Structured Output Supported, Free Endpoint Available. This is the default reasoning model. Reasoning tokens count against `max_output_tokens` and are spent before the final JSON answer. Live probes show that the reasoning budget varies with prompt size: a 37k-character repository prompt completed at `max_output_tokens: 16000` after 4431 reasoning tokens, but the same cap was exhausted by 16000 reasoning tokens with an empty final completion on a full multi-file review prompt. Use `max_output_tokens: 32000` (the configuration maximum) and `timeout_ms: 300000` for full repository analysis with this model. For faster, lower-variance PR review, override only the review operation with `poolside/laguna-xs-2.1`. PRØTOCOL reports an empty completion at the token limit as an invalid response with a clear token-limit message rather than a successful analysis.
+2. `poolside/laguna-xs-2.1`: 262K token context, coding model, Free Endpoint Available. A live probe with a 37k-character prompt completed in about 50 seconds with 0 reasoning tokens and valid JSON. NVIDIA's catalog marks Structured Output as not supported, but the JSON prompt works and PRØTOCOL retries without `response_format` if a provider rejects JSON mode. It is a faster, lower-variance choice for PR review; configure it globally or as an `operations.review.model` override.
 3. `minimaxai/minimax-m3.1-flash`, `z-ai/glm-5.3-flash`, and `moonshotai/kimi-k3.1-pro`: additional entries that NVIDIA's catalog lists as Free Endpoints and that remain in the allowlist for explicit use. In our live probes these models did not complete within 170 seconds, so they are not live-verified responsive and are not recommended for automatic selection. `auto` checks the live-verified responsive models first; requests to slower candidates are still bounded by `timeout_ms` and fail transparently.
 4. `nvidia/nemotron-3.5-super-vl-120b-a12b`, `nvidia/nemotron-3-ultra-550b-a55b`, `nvidia/nemotron-3.5-bolt-e4b`, `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`, and `stepfun-ai/step-5-preview`: additional catalog-listed free-endpoint entries. Availability, structured output support, and latency vary; test them with `/models` and a real request before selecting one.
 
@@ -60,8 +60,8 @@ pull_requests:
     priority: [nvidia]
     fallback: []
     fallback_behavior: fail
-    timeout_ms: 240000
-    max_output_tokens: 16000
+    timeout_ms: 300000
+    max_output_tokens: 32000
     max_context_chars: 90000
     providers:
       nvidia:
@@ -70,7 +70,7 @@ pull_requests:
     operations:
       review:
         enabled: true
-        # model: poolside/laguna-xs-2.1   # optional per-operation override
+        model: poolside/laguna-xs-2.1   # fast, low-variance PR review override
       triage:
         enabled: true
       issues:
