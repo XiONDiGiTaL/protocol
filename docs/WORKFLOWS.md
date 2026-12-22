@@ -4,13 +4,13 @@ PRØTOCOL installs as GitHub Actions workflows. There is no hosted service or lo
 
 ## Recommended install (all pull requests)
 
-Use [`templates/protocol.yml`](../templates/protocol.yml) for a single workflow, or the reusable callers:
+Use [`templates/protocol.yml`](../templates/protocol.yml) for a single workflow with review, classification, read-only triage, intelligence, and push jobs, or the reusable callers:
 
 - [`templates/protocol-review.yml`](../templates/protocol-review.yml)
 - [`templates/protocol-issues.yml`](../templates/protocol-issues.yml)
 - [`templates/protocol-intelligence.yml`](../templates/protocol-intelligence.yml)
 
-These templates:
+The single workflow template includes a read-only triage job with `workflow_dispatch` inputs `mode: triage`, `issue_number`, and optional `ai_provider` and `ai_model` overrides. These templates:
 
 - subscribe the review job to `pull_request_target` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested`), plus `push` to `main` (single workflow template), `issues.opened`, `schedule`, and `workflow_dispatch` as appropriate;
 - never check out or execute pull request code;
@@ -215,7 +215,7 @@ Draft pull requests use the same analysis and reporting but are marked as drafts
 
 The workflow templates pass optional free-provider secrets to the action through environment variables: `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, and `PROTOCOL_AI_API_KEY`, plus an optional `AI_API_KEY` input for the first provider. Add them as repository or organization secrets. PRØTOCOL never commits keys, never sends the GitHub token to AI providers, and uses free-only provider selection. Free quotas and model availability are controlled by the providers. Pull request code never receives these secrets; only the trusted pinned action process reads them for approved AI calls. For NVIDIA NIM, set `NVIDIA_API_KEY` and configure `provider: nvidia` plus a verified Free Endpoint model in `.github/protocol.yml`; see [PROVIDERS.md](PROVIDERS.md) for model choices, endpoint configuration, and free-only rules.
 
-A dedicated read-only triage job needs only `contents: read`, `issues: read`, and `pull-requests: read` permissions. It should receive the same provider environment variables as other AI jobs and upload `.protocol-state/triage-report.md` as an artifact. Because triage never writes to issues, it does not need `issues: write` and cannot close, relabel, edit, or comment on an issue. Manual triage runs use `gh workflow run protocol.yml --ref <branch> -f mode=triage -f issue_number=<number>` when the workflow exposes those inputs.
+A dedicated read-only triage job needs only `contents: read`, `issues: read`, and `pull-requests: read` permissions. It should receive the same provider environment variables as other AI jobs and upload `.protocol-state/triage-report.md` as an artifact. Because triage never writes to issues, it does not need `issues: write` and cannot close, relabel, edit, or comment on an issue. Manual triage runs use `gh workflow run protocol.yml --ref <branch> -f mode=triage -f issue_number=<number>`. The single workflow template and the EmblemWeave workflow expose these inputs.
 
 GitHub App secrets (`PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY`) are separate from AI provider secrets. The private key is used only by the token step, never by the AI provider manager.
 

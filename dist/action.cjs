@@ -7774,7 +7774,7 @@ function describeAIStatus(status, options = {}) {
   for (const provider of status.providers) {
     const causeLabel = provider.cause === "provider" ? "provider-imposed" : provider.cause === "configuration" ? "configuration" : provider.cause === "protocol" ? "PR\xD8TOCOL validation" : "status";
     lines.push(
-      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ""}: ${provider.outcome} (${causeLabel})${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ""}`
+      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ""}: ${provider.outcome}${provider.outcome === "success" ? "" : ` (${causeLabel})`}${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ""}`
     );
   }
   return lines;
@@ -16430,7 +16430,14 @@ var TASK_STOPWORDS = /* @__PURE__ */ new Set([
   "behaviour",
   "version",
   "build",
-  "launch"
+  "launch",
+  "com",
+  "www",
+  "http",
+  "https",
+  "html",
+  "github",
+  "githubusercontent"
 ]);
 var IGNORED_CONTEXT_PATH = /(^|\/)(?:node_modules|vendor|dist|build|target|\.git|\.next|coverage|__pycache__)\//i;
 var IGNORED_CONTEXT_EXTENSION = /\.(?:png|jpe?g|gif|webp|ico|pdf|zip|gz|tar|jar|exe|dll|so|dylib|dSYM|pdb|bin|lock|min\.js|map)$/i;
@@ -16441,7 +16448,7 @@ function isEligibleContextPath(filePath) {
   return true;
 }
 function issueTokens(text) {
-  const lower = text.toLowerCase();
+  const lower = text.replace(/https?:\/\/\S+/gi, " ").toLowerCase();
   const tokens = /* @__PURE__ */ new Set();
   for (const match of lower.matchAll(/[a-z0-9_][a-z0-9_.-]{2,}/g)) {
     const token = (match[0] ?? "").replace(/^[._-]+|[._-]+$/g, "");
@@ -16656,6 +16663,9 @@ function verifyTriageOutput(output, input) {
       };
     }
     const number = parseReferenceNumber(reference.reference);
+    if (number !== void 0 && input.issueNumber !== void 0 && number === input.issueNumber) {
+      return { ...reference, verified: true };
+    }
     const item = number !== void 0 ? relatedByNumber.get(number) : void 0;
     if (!item) {
       warnings.push(`Issue or pull request reference could not be verified: ${reference.reference}`);
@@ -16758,7 +16768,7 @@ function verifyTriageOutput(output, input) {
 function statusLabel(status, ok) {
   if (!status.enabled) return "Disabled";
   if (status.skipped) return "Skipped";
-  if (status.used) return ok ? "Completed" : "Completed";
+  if (status.used) return ok ? "Completed" : "Failed";
   if (status.providers.some((provider) => provider.outcome === "invalid_response" && provider.cause === "protocol")) {
     return "Failed";
   }
@@ -16802,8 +16812,9 @@ function formatTriageReport(input) {
   }
   for (const provider of aiStatus.providers) {
     const cause = provider.cause === "provider" ? "provider-imposed" : provider.cause === "configuration" ? "configuration" : provider.cause === "protocol" ? "PR\xD8TOCOL validation" : "status";
+    const causePart = provider.outcome === "success" ? "" : ` (${cause})`;
     lines.push(
-      `  - \`${sanitizeModelText(provider.provider, 60)}\`${provider.model ? ` / \`${sanitizeModelText(provider.model, 160)}\`` : ""}: ${provider.outcome} (${cause})${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ""}`
+      `  - \`${sanitizeModelText(provider.provider, 60)}\`${provider.model ? ` / \`${sanitizeModelText(provider.model, 160)}\`` : ""}: ${provider.outcome}${causePart}${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ""}`
     );
   }
   lines.push("- Verification: PR\xD8TOCOL performed deterministic context retrieval and reference validation only. It did not execute tests, builds, or reproduction steps.");
@@ -17166,6 +17177,7 @@ ${other.body ?? ""}`;
   if (aiResult.result) {
     const contributorComments = comments.filter((comment) => !isAutomatedAuthor(comment.author)).map((comment) => comment.author);
     const verification = verifyTriageOutput(aiResult.result, {
+      issueNumber,
       treeAvailable,
       treePaths,
       retrievedFiles,

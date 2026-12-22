@@ -350,7 +350,7 @@ function describeAIStatus(status: AIStatus, options: { findingsCount?: number } 
             ? 'PRØTOCOL validation'
             : 'status';
     lines.push(
-      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ''}: ${provider.outcome} (${causeLabel})${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ''}`
+      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ''}: ${provider.outcome}${provider.outcome === 'success' ? '' : ` (${causeLabel})`}${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ''}`
     );
   }
   return lines;

@@ -241,6 +241,7 @@ function validAiResponse(): Record<string, unknown> {
       { path: 'src/does-not-exist.rs', reason: 'Fabricated path that PRØTOCOL must reject' }
     ],
     relatedReferences: [
+      { kind: 'issue', reference: '#77', note: 'The issue under triage' },
       { kind: 'pull_request', reference: '#195', note: 'Merged change related to issue #77' },
       { kind: 'pull_request', reference: '#9999', note: 'Fabricated reference' },
       { kind: 'commit', reference: RELATED_COMMIT_SHA.slice(0, 7), note: 'Recent commit mentioning issue #77' }
@@ -300,6 +301,7 @@ test('triage flow: retrieves repository context, analyzes platform-specific issu
     assert.equal(result.triage.result?.proposedSolutions[0]?.source, 'contributor');
     assert.equal(result.triage.result?.proposedSolutions[0]?.technicallyValid, 'invalid');
     const refs = new Map(result.triage.result?.relatedReferences.map((ref) => [ref.reference, ref]));
+    assert.equal(refs.get('#77')?.verified, true);
     assert.equal(refs.get('#195')?.verified, true);
     assert.equal(refs.get('#9999')?.verified, false);
     assert.equal(refs.get(RELATED_COMMIT_SHA.slice(0, 7))?.verified, true);
@@ -398,6 +400,7 @@ test('triage validation rejects missing evidence and downgrades unverifiable AI 
     duplicateOf: null
   });
   const verified = verifyTriageOutput(raw, {
+    issueNumber: 77,
     treeAvailable: true,
     treePaths: ['src/launcher.rs', 'src/linux/appimage.rs'],
     retrievedFiles: new Map([['src/launcher.rs', LAUNCHER_RS.split('\n').length]]),

@@ -55,6 +55,12 @@ const APP_TOKEN_PERMISSIONS: Record<string, Record<string, string>> = {
     'pull-requests': 'read',
     issues: 'write'
   },
+  'templates/protocol.yml#triage': {
+    contents: 'read',
+    metadata: 'read',
+    issues: 'read',
+    'pull-requests': 'read'
+  },
   'templates/protocol.yml#push': {
     contents: 'read',
     metadata: 'read',
@@ -171,6 +177,14 @@ test('single-workflow template uses the API-only pull_request_target lane for ev
   assert.ok(steps.some((step) => String(step.uses ?? '').startsWith('XiONDiGiTaL/protocol@')));
   const upload = getJob(workflow, 'intelligence').steps.find((step: Record<string, any>) => step.uses?.startsWith('actions/upload-artifact'));
   assert.match(String(upload?.uses), /^actions\/upload-artifact@[0-9a-f]{40}$/);
+  assert.ok(on.workflow_dispatch.inputs.mode.options.includes('triage'), 'manual triage mode available');
+  const triageJob = getJob(workflow, 'triage');
+  assert.deepEqual(triageJob.permissions, { contents: 'read', issues: 'read', 'pull-requests': 'read' });
+  const triageStep = triageJob.steps.find((step: Record<string, any>) => String(step.uses ?? '').startsWith('XiONDiGiTaL/protocol@'));
+  assert.equal(triageStep?.with?.mode, 'triage');
+  assert.equal(triageStep?.with?.issue_number, '${{ github.event.inputs.issue_number }}');
+  const triageUpload = triageJob.steps.find((step: Record<string, any>) => step.uses?.startsWith('actions/upload-artifact'));
+  assert.equal(triageUpload?.with?.path, '.protocol-state/triage-report.md');
 });
 
 test('reusable pull request review caller and explicit target caller are fork-safe and fork-eligible', () => {

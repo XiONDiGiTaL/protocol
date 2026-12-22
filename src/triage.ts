@@ -68,7 +68,8 @@ const TASK_STOPWORDS = new Set([
   'only', 'just', 'like', 'need', 'needs', 'needed', 'use', 'used', 'using', 'get', 'gets', 'got',
   'make', 'makes', 'made', 'see', 'seen', 'one', 'two', 'new', 'old', 'issue', 'issues', 'problem',
   'problems', 'error', 'errors', 'bug', 'bugs', 'fix', 'fixes', 'fixed', 'please', 'thanks', 'thank',
-  'reproduce', 'steps', 'expected', 'actual', 'behavior', 'behaviour', 'version', 'build', 'launch'
+  'reproduce', 'steps', 'expected', 'actual', 'behavior', 'behaviour', 'version', 'build', 'launch',
+  'com', 'www', 'http', 'https', 'html', 'github', 'githubusercontent'
 ]);
 
 const IGNORED_CONTEXT_PATH =
@@ -84,7 +85,7 @@ function isEligibleContextPath(filePath: string): boolean {
 }
 
 function issueTokens(text: string): string[] {
-  const lower = text.toLowerCase();
+  const lower = text.replace(/https?:\/\/\S+/gi, ' ').toLowerCase();
   const tokens = new Set<string>();
   for (const match of lower.matchAll(/[a-z0-9_][a-z0-9_.-]{2,}/g)) {
     const token = (match[0] ?? '').replace(/^[._-]+|[._-]+$/g, '');
@@ -244,6 +245,7 @@ function solutionHasVerifiedImplementationEvidence(
 export function verifyTriageOutput(
   output: TriageOutput,
   input: {
+    issueNumber?: number;
     treeAvailable: boolean;
     treePaths: string[];
     retrievedFiles: Map<string, number>;
@@ -343,6 +345,9 @@ export function verifyTriageOutput(
       };
     }
     const number = parseReferenceNumber(reference.reference);
+    if (number !== undefined && input.issueNumber !== undefined && number === input.issueNumber) {
+      return { ...reference, verified: true };
+    }
     const item = number !== undefined ? relatedByNumber.get(number) : undefined;
     if (!item) {
       warnings.push(`Issue or pull request reference could not be verified: ${reference.reference}`);
@@ -455,7 +460,7 @@ export function verifyTriageOutput(
 function statusLabel(status: AIStatus, ok: boolean): string {
   if (!status.enabled) return 'Disabled';
   if (status.skipped) return 'Skipped';
-  if (status.used) return ok ? 'Completed' : 'Completed';
+  if (status.used) return ok ? 'Completed' : 'Failed';
   if (status.providers.some((provider) => provider.outcome === 'invalid_response' && provider.cause === 'protocol')) {
     return 'Failed';
   }
@@ -526,8 +531,9 @@ export function formatTriageReport(input: {
           : provider.cause === 'protocol'
             ? 'PRØTOCOL validation'
             : 'status';
+    const causePart = provider.outcome === 'success' ? '' : ` (${cause})`;
     lines.push(
-      `  - \`${sanitizeModelText(provider.provider, 60)}\`${provider.model ? ` / \`${sanitizeModelText(provider.model, 160)}\`` : ''}: ${provider.outcome} (${cause})${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ''}`
+      `  - \`${sanitizeModelText(provider.provider, 60)}\`${provider.model ? ` / \`${sanitizeModelText(provider.model, 160)}\`` : ''}: ${provider.outcome}${causePart}${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ''}`
     );
   }
   lines.push('- Verification: PRØTOCOL performed deterministic context retrieval and reference validation only. It did not execute tests, builds, or reproduction steps.');
@@ -925,6 +931,7 @@ export async function runIssueTriageFlow(options: RunTriageOptions): Promise<Run
       .filter((comment) => !isAutomatedAuthor(comment.author))
       .map((comment) => comment.author);
     const verification = verifyTriageOutput(aiResult.result, {
+      issueNumber,
       treeAvailable,
       treePaths,
       retrievedFiles,
