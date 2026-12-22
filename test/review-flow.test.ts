@@ -131,6 +131,7 @@ test('review flow: base config, redaction, inline comments, dedupe, resolution, 
       category: 'correctness',
       path: 'src/app.ts',
       line: 4,
+      evidence: '// TODO: handle missing rows',
       description: 'Missing handling for an empty result.',
       explanation: 'The added function does not show how it handles a missing user row.',
       consequences: 'Callers may receive an unexpected value.',
@@ -201,7 +202,8 @@ test('review flow: base config, redaction, inline comments, dedupe, resolution, 
     const byLine = new Map(comments.map((comment) => [comment.line, comment]));
     assert.match(byLine.get(3)?.body ?? '', /deterministic finding/);
     assert.match(byLine.get(3)?.body ?? '', /SQL text is built with template interpolation/);
-    assert.match(byLine.get(4)?.body ?? '', /AI suggestion · unconfirmed/);
+    assert.match(byLine.get(4)?.body ?? '', /AI suggestion · unverified/);
+    assert.match(byLine.get(4)?.body ?? '', /Evidence \/ observed code/);
     assert.match(byLine.get(5)?.body ?? '', /GitHub access token appears/);
     assert.ok(comments.every((comment) => comment.side === 'RIGHT'));
     assert.ok(comments.every((comment) => !comment.body.includes(SECRET_TOKEN)));
@@ -418,6 +420,188 @@ test('review policies: approve clean PRs and fall back when GitHub rejects reque
     assert.equal(fallbackReview.event, 'COMMENT');
     assert.match(fallbackReview.body, /policy event was rejected by GitHub/);
     assert.equal(fallbackReview.comments.length, 1);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('review flow: zero changed files marks AI skipped and outcome incomplete, not a successful review', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-review-empty-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  const aiServer = await startFakeAI();
+  let aiCalls = 0;
+  aiServer.ai.onChat = () => {
+    aiCalls += 1;
+    return { content: JSON.stringify({ summary: 'should not run', findings: [] }) };
+  };
+  const ghServer = await startFakeGitHub((gh) => {
+    seedBaseContext(gh, reviewConfigYaml(aiServer.baseUrl));
+    gh.addPull({
+      number: 8,
+      title: 'Empty pull request',
+      body: 'No changed files.',
+      baseSha: gh.mainSha,
+      headSha: '8888888888888888888888888888888888888888',
+      files: []
+    });
+  });
+  try {
+    const result = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, '8888888888888888888888888888888888888888', 8),
+      sleepFn: async () => {}
+    });
+    assert.equal(result.mode, 'review');
+    assert.ok(result.review);
+    assert.equal(result.review.outcome, 'incomplete');
+    assert.equal(result.review.checkConclusion, 'neutral');
+    assert.equal(result.review.analysisComplete, false);
+    assert.equal(result.review.aiStatus?.used, false);
+    assert.equal(result.review.aiStatus?.skipped, true);
+    assert.equal(aiCalls, 0, 'AI must not be called when there are no changed files');
+    const body = ghServer.gh.reviews.get(8)?.[0]?.body ?? '';
+    assert.match(body, /Outcome:\*\* No changed files to analyze/);
+    assert.match(body, /AI: skipped - No applicable changed files to analyze/);
+    assert.match(body, /No code review or AI review was performed/);
+    assert.match(body, /`ai-review`: skipped/);
+    assert.doesNotMatch(body, /AI: unavailable/);
+    assert.doesNotMatch(body, /No actionable issues were identified in this review/);
+    const outputs = await readFile(outputPath, 'utf8');
+    assert.match(outputs, /analysis_outcome=incomplete/);
+    assert.match(outputs, /ai_status=AI skipped/);
+    assert.match(outputs, /analysis_complete=false/);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('review flow: AI findings with invalid line references are discarded and zero AI findings are reported as completed', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-review-invalid-line-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  const aiServer = await startFakeAI();
+  aiServer.ai.onChat = () =>
+    reviewResponse([
+      {
+        severity: 'medium',
+        category: 'correctness',
+        path: 'src/ok.ts',
+        line: 999,
+        evidence: 'export const ok = true;',
+        description: 'References a line that does not exist in the file.',
+        explanation: 'The model fabricated an out-of-range line reference.',
+        consequences: 'None; this must be discarded.',
+        recommendation: 'Do not post.',
+        confidence: 0.9
+      }
+    ]);
+  const headSha = '9999999999999999999999999999999999999999';
+  const ghServer = await startFakeGitHub((gh) => {
+    seedBaseContext(gh, reviewConfigYaml(aiServer.baseUrl));
+    gh.setContent(headSha, 'src/ok.ts', 'export const ok = true;\nexport const value = 1;\n');
+    gh.addPull({
+      number: 9,
+      title: 'Add constants',
+      body: 'Adds two constants.',
+      baseSha: gh.mainSha,
+      headSha,
+      files: [
+        {
+          filename: 'src/ok.ts',
+          status: 'added',
+          additions: 2,
+          patch: '@@ -0,0 +1,2 @@\n+export const ok = true;\n+export const value = 1;'
+        }
+      ]
+    });
+  });
+  try {
+    const result = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, headSha, 9),
+      sleepFn: async () => {}
+    });
+    assert.ok(result.review);
+    assert.equal(result.review.outcome, 'passed');
+    assert.equal(result.review.openCount, 0);
+    assert.equal(result.review.analysisComplete, true);
+    assert.equal(result.review.aiStatus?.used, true);
+    const body = ghServer.gh.reviews.get(9)?.[0]?.body ?? '';
+    assert.match(body, /AI: completed with no findings/);
+    assert.match(body, /AI open: \*\*0\*\*/);
+    assert.match(body, /`ai-review`: executed/);
+    assert.equal(ghServer.gh.reviewComments.get(9)?.length ?? 0, 0);
+  } finally {
+    await ghServer.close();
+    await aiServer.close();
+    await rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test('review flow: AI response missing required evidence is marked failed, not successful', async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), 'protocol-review-missing-evidence-'));
+  const outputPath = path.join(stateDir, 'output.txt');
+  const summaryPath = path.join(stateDir, 'summary.md');
+  const aiServer = await startFakeAI();
+  aiServer.ai.onChat = () =>
+    reviewResponse([
+      {
+        severity: 'medium',
+        category: 'correctness',
+        path: 'src/ok.ts',
+        line: 1,
+        description: 'Claim without evidence.',
+        explanation: 'No evidence field was returned.',
+        consequences: 'Unknown.',
+        recommendation: 'Add evidence.',
+        confidence: 0.9
+      }
+    ]);
+  const headSha = 'abababababababababababababababababababab';
+  const ghServer = await startFakeGitHub((gh) => {
+    seedBaseContext(gh, reviewConfigYaml(aiServer.baseUrl));
+    gh.setContent(headSha, 'src/ok.ts', 'export const ok = true;\n');
+    gh.addPull({
+      number: 10,
+      title: 'Add constant',
+      body: 'Adds one constant.',
+      baseSha: gh.mainSha,
+      headSha,
+      files: [
+        {
+          filename: 'src/ok.ts',
+          status: 'added',
+          additions: 1,
+          patch: '@@ -0,0 +1,1 @@\n+export const ok = true;'
+        }
+      ]
+    });
+  });
+  try {
+    const result = await runAction({
+      env: baseEnv(ghServer.gh, stateDir, outputPath, summaryPath),
+      eventName: 'pull_request_target',
+      eventPayload: basePullPayload(ghServer.gh, headSha, 10),
+      sleepFn: async () => {}
+    });
+    assert.ok(result.review);
+    assert.equal(result.review.outcome, 'incomplete');
+    assert.equal(result.review.openCount, 0);
+    assert.equal(result.review.analysisComplete, false);
+    assert.equal(result.review.aiStatus?.used, false);
+    assert.equal(result.review.aiStatus?.providers[0]?.outcome, 'invalid_response');
+    assert.match(String(result.review.aiStatus?.providers[0]?.detail), /evidence must be a string/);
+    const body = ghServer.gh.reviews.get(10)?.[0]?.body ?? '';
+    assert.match(body, /AI: failed for this run/);
+    assert.match(body, /AI analysis was unavailable/);
+    assert.match(body, /`ai-review`: failed/);
   } finally {
     await ghServer.close();
     await aiServer.close();

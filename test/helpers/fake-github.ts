@@ -33,6 +33,8 @@ export interface FakePull {
   html_url?: string;
   created_at?: string;
   updated_at?: string;
+  merged_at?: string | null;
+  merged?: boolean;
   files: FakePullFile[];
 }
 
@@ -143,6 +145,7 @@ export class FakeGitHub {
   issues = new Map<number, FakeIssue>();
   labels = new Map<string, { name: string; description: string | null; color: string }>();
   checkRuns = new Map<string, Array<Record<string, unknown>>>();
+  commits: Array<{ sha: string; commit: { message: string } }> = [];
   requestLog: RecordedRequest[] = [];
   rejectReviewEvents = new Set<string>();
   failCheckRunsStatus: number | null = null;
@@ -263,6 +266,10 @@ export class FakeGitHub {
     list.push(comment);
     this.issueComments.set(issueNumber, list);
     return comment;
+  }
+
+  addCommit(sha: string, message: string): void {
+    this.commits.push({ sha, commit: { message } });
   }
 
   addCheckRun(sha: string, check: Record<string, unknown>): void {
@@ -725,6 +732,11 @@ export class FakeGitHub {
         return this.send(res, 200, paginate(this.reviewComments.get(Number(pullCommentsMatch[1])) ?? [], query));
       }
 
+      // Commits collection
+      if (method === 'GET' && path === `${reposPrefix}/commits`) {
+        return this.send(res, 200, paginate(this.commits, query));
+      }
+
       // Check runs
       const checkRunsGetMatch = path.match(new RegExp(`^${escapeRegExp(reposPrefix)}/commits/([^/]+)/check-runs$`));
       if (checkRunsGetMatch && method === 'GET') {
@@ -812,6 +824,8 @@ export class FakeGitHub {
       additions: pull.files.reduce((sum, file) => sum + (file.additions ?? 0), 0),
       deletions: pull.files.reduce((sum, file) => sum + (file.deletions ?? 0), 0),
       labels: [],
+      merged: Boolean(pull.merged ?? pull.merged_at),
+      merged_at: pull.merged_at ?? null,
       updated_at: pull.updated_at ?? pull.created_at ?? new Date().toISOString(),
       created_at: pull.created_at ?? new Date().toISOString()
     };

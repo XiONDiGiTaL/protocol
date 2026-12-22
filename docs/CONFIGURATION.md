@@ -3,7 +3,7 @@
 PRØTOCOL reads `.github/protocol.yml` from the repository. If the file does not exist, built-in defaults are used. If the file exists and is invalid, the action fails before doing any work. Unknown keys are rejected.
 
 - For pull requests, configuration is loaded from the **base commit SHA** of the event (or of the PR for manual reviews), so a pull request cannot change the configuration under which it is reviewed.
-- For issue classification and repository intelligence, configuration is loaded from the default branch head.
+- For issue classification, issue triage, and repository intelligence, configuration is loaded from the default branch head.
 - Use the `config_path` action input to load a different repository-relative file. Paths must stay inside the repository.
 
 ## Full reference
@@ -14,6 +14,10 @@ version: 1
 general:
   enabled: true
   log_level: info            # debug | info | warn | error
+
+# Trusted repository background included in AI review, push, classification, and triage prompts.
+# Use it for architecture, platform parity, and component guidance. Maximum 12000 characters.
+repository_guidance: ""
 
 pull_requests:
   enabled: true
@@ -83,6 +87,10 @@ pull_requests:
         # structured_retries, max_output_tokens, max_context_chars
       issues:
         enabled: true
+      triage:
+        enabled: true
+      push:
+        enabled: true
       intelligence:
         enabled: true
     # Legacy fields kept for compatibility: allow_paid_models must be false.
@@ -103,6 +111,13 @@ issues:
     max_labels: 3                    # 1..10
     max_issue_age_minutes: 1440      # 1..100000
     max_issue_chars: 12000           # 500..50000
+  triage:
+    enabled: true
+    max_context_files: 12            # 1..40
+    context_char_budget: 80000       # 4000..300000
+    max_comments: 30                 # 0..100
+    max_issue_chars: 20000           # 1000..60000
+    max_related_items: 10            # 1..30
   labels:
     crash:
       description: Application crashes or terminates unexpectedly
@@ -176,6 +191,10 @@ security:
 
 All fields are optional; omitted fields use the defaults shown. The sample `.github/protocol.yml` contains a minimal documented set.
 
+## `repository_guidance`
+
+`repository_guidance` is an optional trusted string of up to 12000 characters, loaded from the repository configuration. PRØTOCOL includes it in AI review, push, issue classification, and issue triage prompts as project background. Use it to describe architecture, platform requirements, and component boundaries. For example, an EmblemWeave configuration can describe the Rust launcher, Windows and Linux parity, Linux AppImage packaging, recompilation, Trinity, NxModApi, native libraries, Linux code-mods, graphics and shaders, AMD GPU compatibility, Steam Deck considerations, and build differences. The value is trusted configuration, not repository content, and cannot override the system safety rules. Prompt output still treats all issue, diff, comment, and file content as untrusted data.
+
 ## `general`
 
 | Key | Type | Default | Meaning |
@@ -215,7 +234,7 @@ Semgrep is enabled by default. Review and push templates install pinned Semgrep 
 
 ## `pull_requests.ai`
 
-The AI provider manager configuration is shared by all AI-assisted operations: pull request review (including inline finding explanations), issue classification, and repository intelligence insights. Deterministic checks never depend on it. See [PROVIDERS.md](PROVIDERS.md) for provider setup, free-model rules, quotas, and failure behavior.
+The AI provider manager configuration is shared by all AI-assisted operations: pull request review (including inline finding explanations), issue classification, read-only issue triage, push analysis, and repository intelligence insights. Deterministic checks never depend on it. See [PROVIDERS.md](PROVIDERS.md) for provider setup, free-model rules, quotas, and failure behavior.
 
 ### Free-only enforcement
 
@@ -291,6 +310,21 @@ Free-only inference is mandatory:
 | `max_labels` | `3` | Maximum labels applied per issue (1-10). |
 | `max_issue_age_minutes` | `1440` | Issues older than this are skipped. This prevents delayed events or manual runs from classifying old issues. |
 | `max_issue_chars` | `12000` | Maximum issue text characters sent to classification. |
+
+### Triage
+
+Issue triage is a read-only investigation workflow exposed through the action `triage` mode. It runs on newly opened issues in a dedicated workflow job and on manual `workflow_dispatch` runs with `issue_number`. It never closes, relabels, edits, or comments on an issue. The existing-issue safety locks above remain enforced.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `enabled` | `true` | Enables read-only triage mode. Disabling it leaves classification and all deterministic behavior unchanged. |
+| `max_context_files` | `12` | Maximum repository files retrieved for issue context, ranked by path and keyword relevance. |
+| `context_char_budget` | `80000` | Character budget for retrieved file content. |
+| `max_comments` | `30` | Maximum issue comments sent to triage. When exceeded, early context and the latest comments are kept. |
+| `max_issue_chars` | `20000` | Maximum issue body characters sent to triage. |
+| `max_related_items` | `10` | Maximum related issues and pull requests included from repository history. |
+
+Triage runs the seven stages: intake, classification, repository investigation, AI evaluation, verification, outcome selection, and reporting. The AI operation uses `pull_requests.ai.operations.triage` and requires validated evidence on every hypothesis and solution. PRØTOCOL independently checks cited files against the repository tree, validates line bounds against retrieved content, verifies issue, pull request, and commit references, and downgrades unsupported duplicate, already-resolved, or confirmed-bug outcomes. Reports and step summaries label AI reasoning as unverified and state that no tests, builds, or reproduction commands were executed. Supported outcomes are `confirmed_actionable_bug`, `confirmed_regression`, `valid_feature_request`, `needs_additional_information`, `duplicate`, `already_resolved`, `cannot_reproduce`, `invalid_or_unsupported`, and `requires_maintainer_decision`.
 
 ### Labels
 

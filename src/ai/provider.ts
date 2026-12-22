@@ -102,13 +102,14 @@ export const GROQ_FREE_CANDIDATES = [
 // catalog marks as free endpoints, and fails closed for unverified IDs.
 export const NVIDIA_FREE_CANDIDATES = [
   'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'poolside/laguna-xs-2.1',
   'minimaxai/minimax-m3.1-flash',
   'z-ai/glm-5.3-flash',
+  'moonshotai/kimi-k3.1-pro',
   'nvidia/nemotron-3.5-super-vl-120b-a12b',
   'nvidia/nemotron-3-ultra-550b-a55b',
   'nvidia/nemotron-3.5-bolt-e4b',
   'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  'poolside/laguna-xs-2.1',
   'stepfun-ai/step-5-preview'
 ] as const;
 
@@ -1109,6 +1110,7 @@ export async function completeStructured<T>(options: CompleteOptions<T>): Promis
 export function describeAIStatus(status: AIStatus): string {
   if (!status.enabled) return 'AI disabled';
   if (status.used) return 'AI available';
+  if (status.skipped) return 'AI skipped';
   return status.providers.some((provider) => provider.outcome === 'rate_limited')
     ? 'AI unavailable (provider rate limit)'
     : 'AI unavailable';

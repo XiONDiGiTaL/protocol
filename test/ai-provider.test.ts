@@ -397,7 +397,10 @@ test('NVIDIA free-only model checks select a known free endpoint and block unver
   const server = await startFakeAI({
     models: [
       { id: 'nvidia/new-unverified-model' },
-      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b' }
+      { id: 'qwen/qwen4-35b-a3b' },
+      { id: 'nvidia/nemotron-3.5-lightning-30b-a3b' },
+      { id: 'poolside/laguna-xs-2.1' },
+      { id: 'moonshotai/kimi-k3.1-pro' }
     ],
     onChat: () => ({ content: VALID })
   });
@@ -438,6 +441,19 @@ test('NVIDIA free-only model checks select a known free endpoint and block unver
     assert.equal(blocked.ok, false);
     assert.equal(blocked.status.providers[0]?.outcome, 'paid_model_blocked');
     assert.match(String(blocked.status.providers[0]?.detail), /known NVIDIA free-endpoint model list/);
+
+    // Qwen4 is listed on this account but is a Partner Endpoint, not a Free Endpoint.
+    // Free-only enforcement must reject it instead of treating account availability as free access.
+    const partnerOnly = await completeStructured({
+      config: config({ provider: 'nvidia', model: 'qwen/qwen4-35b-a3b' }),
+      env,
+      system: 'system',
+      user: 'nvidia partner only',
+      validate: (value) => value
+    });
+    assert.equal(partnerOnly.ok, false);
+    assert.equal(partnerOnly.status.providers[0]?.outcome, 'paid_model_blocked');
+    assert.match(String(partnerOnly.status.providers[0]?.detail), /known NVIDIA free-endpoint model list/);
 
     const unavailable = await completeStructured({
       config: config({ provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b' }),
