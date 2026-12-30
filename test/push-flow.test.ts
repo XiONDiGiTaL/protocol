@@ -715,6 +715,7 @@ test('AI push findings remain advisory and unavailable AI marks deterministic an
         category: 'correctness',
         path: 'src/ai.ts',
         line: 1,
+        evidence: 'export function run() { return 1; }',
         description: 'AI suspects an off-by-one error',
         explanation: 'The model believes the bound should be exclusive.',
         consequences: 'Possible wrong value.',

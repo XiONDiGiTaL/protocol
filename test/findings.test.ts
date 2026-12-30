@@ -337,7 +337,8 @@ test('inline comments validate line anchoring and mark AI suggestions clearly', 
     completeness: { ai: true, secretScan: false, patternScan: false, semgrep: false, dependencyScan: false }
   });
   const body = formatInlineComment(reconciled.classified[0]!);
-  assert.match(body, /AI suggestion · unconfirmed/);
+  assert.match(body, /AI suggestion · unverified/);
+  assert.match(body, /Verification:\*\* unverified/);
   assert.match(body, /Suggested patch \(review before applying\)/);
   assert.doesNotMatch(body, /<!-- protocol:/);
 });

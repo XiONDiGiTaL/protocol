@@ -160,6 +160,12 @@ function parseStateFinding(value: unknown): ReviewStateFinding | null {
     recommendation: value.recommendation,
     confidence: value.confidence,
     ...(typeof value.ruleId === 'string' ? { ruleId: value.ruleId } : {}),
+    ...(value.classification === 'confirmed' || value.classification === 'advisory'
+      ? { classification: value.classification }
+      : {}),
+    ...(value.verification === 'verified' || value.verification === 'unverified'
+      ? { verification: value.verification }
+      : {}),
     firstSeenSha: value.firstSeenSha,
     lastSeenSha: value.lastSeenSha,
     status: value.status,
@@ -251,7 +257,13 @@ function severityLabel(severity: Severity): string {
 }
 
 function sourceLabel(source: Finding['source']): string {
-  return source === 'deterministic' ? 'deterministic tool' : 'AI suggestion (unconfirmed)';
+  return source === 'deterministic' ? 'deterministic tool' : 'AI suggestion (unverified)';
+}
+
+function verificationLabel(finding: Pick<Finding, 'source' | 'verification'>): string {
+  if (finding.verification === 'unverified') return 'unverified';
+  if (finding.verification === 'verified') return 'verified';
+  return finding.source === 'deterministic' ? 'verified' : 'unverified';
 }
 
 function fencedBlock(content: string, language: string): string {
@@ -263,7 +275,7 @@ function fencedBlock(content: string, language: string): string {
 export function formatInlineComment(classified: ClassifiedFinding): string {
   const { finding } = classified;
   const lines: string[] = [];
-  const badge = finding.source === 'deterministic' ? 'deterministic finding' : 'AI suggestion · unconfirmed';
+  const badge = finding.source === 'deterministic' ? 'deterministic finding · verified' : 'AI suggestion · unverified';
   lines.push(`**${severityLabel(finding.severity)} · ${finding.category} · ${badge}**`);
   if (classified.state === 'regression') {
     lines.push('', '**Regression:** this finding was previously reported as resolved.');
@@ -272,9 +284,10 @@ export function formatInlineComment(classified: ClassifiedFinding): string {
   lines.push('', `**Consequences:** ${finding.consequences}`);
   lines.push('', `**Recommendation:** ${finding.recommendation}`);
   lines.push('', `**Confidence:** ${Math.round(finding.confidence * 100)}%${finding.ruleId ? ` · Rule: \`${sanitizeModelText(finding.ruleId, 120)}\`` : ''}`);
+  lines.push('', `**Verification:** ${verificationLabel(finding)}${finding.verification === 'unverified' || (finding.verification === undefined && finding.source === 'ai') ? '. AI-generated evidence and line references must be validated against the code and tests.' : ' against the matched changed line.'}`);
   if (finding.evidence) {
     const evidence = sanitizeModelText(finding.evidence, 400);
-    if (evidence) lines.push('', '**Observed code:**', '', fencedBlock(evidence, 'text'));
+    if (evidence) lines.push('', '**Evidence / observed code:**', '', fencedBlock(evidence, 'text'));
   }
   if (finding.suggestedPatch) {
     lines.push('', '<details><summary>Suggested patch (review before applying)</summary>', '', fencedBlock(finding.suggestedPatch, 'diff'), '', '</details>');
@@ -298,19 +311,34 @@ function describeStatus(status: ToolStatus): string {
   return `\`${status.name}\`: ${status.status}${detail}`;
 }
 
-function describeAIStatus(status: AIStatus): string[] {
+function describeAIStatus(status: AIStatus, options: { findingsCount?: number } = {}): string[] {
   const lines: string[] = [];
   if (!status.enabled) {
     lines.push('- AI: disabled in configuration.');
     return lines;
   }
+  if (status.skipped) {
+    lines.push(`- AI: skipped${status.detail ? ` - ${sanitizeModelText(status.detail, 300)}` : ''}. AI analysis did not run.`);
+    return lines;
+  }
   if (status.used) {
     const good = [...status.providers].reverse().find((provider) => provider.outcome === 'success');
-    lines.push(`- AI: available (${good?.provider ?? 'provider'}${good?.model ? ` / \`${good.model}\`` : ''}).`);
-    if (status.detail) lines.push(`  - ${status.detail}`);
+    const findingsPart =
+      options.findingsCount === undefined
+        ? 'completed'
+        : options.findingsCount > 0
+          ? 'completed with findings'
+          : 'completed with no findings';
+    lines.push(`- AI: ${findingsPart} (${good?.provider ?? 'provider'}${good?.model ? ` / \`${good.model}\`` : ''}).`);
+    if (status.detail) lines.push(`  - ${sanitizeModelText(status.detail, 300)}`);
   } else {
-    lines.push('- AI: unavailable for this run. Deterministic analysis still ran. AI findings require human validation and are not confirmed defects.');
-    if (status.detail) lines.push(`  - ${status.detail}`);
+    const protocolFailure = status.providers.some(
+      (provider) => provider.outcome === 'invalid_response' && provider.cause === 'protocol'
+    );
+    lines.push(
+      `- AI: ${protocolFailure ? 'failed' : 'unavailable'} for this run. Deterministic analysis ran independently. AI findings require human validation and are not confirmed defects.`
+    );
+    if (status.detail) lines.push(`  - ${sanitizeModelText(status.detail, 300)}`);
   }
   for (const provider of status.providers) {
     const causeLabel =
@@ -322,7 +350,7 @@ function describeAIStatus(status: AIStatus): string[] {
             ? 'PRØTOCOL validation'
             : 'status';
     lines.push(
-      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ''}: ${provider.outcome} (${causeLabel})${provider.detail ? ` — ${provider.detail}` : ''}`
+      `  - \`${provider.provider}\`${provider.model ? ` / \`${provider.model}\`` : ''}: ${provider.outcome}${provider.outcome === 'success' ? '' : ` (${causeLabel})`}${provider.detail ? ` - ${sanitizeModelText(provider.detail, 300)}` : ''}`
     );
   }
   return lines;
@@ -347,6 +375,11 @@ export function formatReviewSummary(input: {
   headRepositoryNotes?: string[];
   securitySensitiveChanges?: string[];
   skippedBinaryFiles?: string[];
+  repository?: string;
+  pullNumber?: number;
+  changedFiles?: number;
+  retrievedFiles?: number;
+  analyzedFiles?: number;
 }): string {
   const { classified, state, headSha, config } = input;
   const open = classified.filter((item) => item.state !== 'resolved' && item.state !== 'false_positive');
@@ -359,10 +392,18 @@ export function formatReviewSummary(input: {
   const regressionCount = classified.filter((item) => item.state === 'regression').length;
   const aiCount = open.filter((item) => item.finding.source === 'ai').length;
   const deterministicCount = open.filter((item) => item.finding.source === 'deterministic').length;
+  const verifiedCount = open.filter((item) => verificationLabel(item.finding) === 'verified').length;
+  const unverifiedCount = open.length - verifiedCount;
 
   const lines: string[] = [];
   lines.push('## PRØTOCOL Review');
   lines.push('');
+  if (input.repository || input.pullNumber !== undefined) {
+    const locationParts: string[] = [];
+    if (input.repository) locationParts.push(`**Repository:** \`${sanitizeModelText(input.repository, 200)}\``);
+    if (input.pullNumber !== undefined) locationParts.push(`**Pull request:** #${input.pullNumber}`);
+    lines.push(locationParts.join(' · '));
+  }
   lines.push(`**Reviewed commit:** \`${shortSha(headSha)}\` · **Review run:** ${state.run}`);
   if (input.outcome || input.draft) {
     const meta: string[] = [];
@@ -370,8 +411,10 @@ export function formatReviewSummary(input: {
     if (input.draft) meta.push('**Pull request state:** Draft');
     lines.push(meta.join(' · '));
   }
-  const outcomeLabel =
-    input.outcome === 'blocked'
+  const noChangedFiles = input.changedFiles === 0;
+  const outcomeLabel = noChangedFiles
+    ? 'No changed files to analyze'
+    : input.outcome === 'blocked'
       ? 'Analysis blocked; results are limited'
       : input.outcome === 'incomplete'
         ? 'Analysis incomplete; results are limited'
@@ -381,9 +424,16 @@ export function formatReviewSummary(input: {
   lines.push(
     `**Outcome:** ${outcomeLabel} · Review event: \`${input.reviewEvent}\` · Check: \`${input.checkConclusion}\``
   );
+  if (input.changedFiles !== undefined) {
+    lines.push(
+      `**Files:** ${input.changedFiles} changed · ${input.retrievedFiles ?? 0} content retrieved · ${input.analyzedFiles ?? 0} analyzed by deterministic scans`
+    );
+  }
   if (open.length === 0) {
     lines.push('');
-    if (input.outcome === 'blocked') {
+    if (noChangedFiles) {
+      lines.push('This pull request has no changed files to analyze. No code review or AI review was performed, and no conclusion should be drawn about implementation correctness.');
+    } else if (input.outcome === 'blocked') {
       lines.push('Analysis was blocked before all checks could run. No conclusion should be drawn about files or checks that could not be inspected.');
     } else if (input.outcome === 'incomplete') {
       lines.push('Analysis was incomplete. No conclusion should be drawn about files, tools, or AI checks that could not run.');
@@ -392,7 +442,7 @@ export function formatReviewSummary(input: {
     }
   }
   lines.push('');
-  lines.push('Deterministic findings come from tools or rules and are confirmed matches. AI findings are suggestions, not confirmed defects, and need human validation.');
+  lines.push('Deterministic findings come from tools or rules and are verified matches against validated file references. AI findings are suggestions, not confirmed defects; they are unverified and need human validation.');
   if (config.pull_requests.review.duplicate_suppression) {
     lines.push('Previously reported open findings are not posted as duplicate inline comments. Resolved findings are tracked across commits.');
   }
@@ -407,7 +457,7 @@ export function formatReviewSummary(input: {
   }
   lines.push('');
   lines.push(
-    `New: **${newCount}** · Previously reported: **${existingCount}** · Regressions: **${regressionCount}** · Deterministic open: **${deterministicCount}** · AI open: **${aiCount}** · Known false positives suppressed: **${knownFalsePositives}**`
+    `New: **${newCount}** · Previously reported: **${existingCount}** · Regressions: **${regressionCount}** · Deterministic open: **${deterministicCount}** · AI open: **${aiCount}** · Verified open: **${verifiedCount}** · Unverified open: **${unverifiedCount}** · Known false positives suppressed: **${knownFalsePositives}**`
   );
   lines.push('');
 
@@ -430,10 +480,13 @@ export function formatReviewSummary(input: {
     for (const item of listed) {
       const { finding } = item;
       const tag = sanitizeModelText(
-        `${severityLabel(finding.severity)} · ${finding.category} · ${sourceLabel(finding.source)}${item.state === 'regression' ? ' · regression' : ''}${finding.inline ? '' : ' · summary only'}`,
-        140
+        `${severityLabel(finding.severity)} · ${finding.category} · ${sourceLabel(finding.source)} · ${verificationLabel(finding)}${item.state === 'regression' ? ' · regression' : ''}${finding.inline ? '' : ' · summary only'}`,
+        160
       );
-      lines.push(`- **${tag}** — \`${sanitizeModelText(finding.path, 200)}:${finding.line}\`: ${sanitizeModelText(finding.description, 300)}`);
+      lines.push(`- **${tag}** - \`${sanitizeModelText(finding.path, 200)}:${finding.line}\`: ${sanitizeModelText(finding.description, 300)}`);
+      if (finding.evidence) {
+        lines.push(`  - Evidence: ${sanitizeModelText(finding.evidence, 240)}`);
+      }
     }
     if (ordered.length > listed.length) {
       lines.push(`- …and ${ordered.length - listed.length} more finding(s) in the repository review history.`);
@@ -468,7 +521,7 @@ export function formatReviewSummary(input: {
   lines.push('### Analysis status');
   lines.push('');
   for (const tool of input.toolStatuses) lines.push(`- ${describeStatus(tool)}`);
-  lines.push(...describeAIStatus(input.aiStatus));
+  lines.push(...describeAIStatus(input.aiStatus, { findingsCount: aiCount }));
   if (input.skippedSensitive.length > 0) {
     lines.push(`- Sensitive file content was omitted from the AI prompt: ${input.skippedSensitive.slice(0, 10).map((path) => `\`${sanitizeModelText(path, 120)}\``).join(', ')}${input.skippedSensitive.length > 10 ? ', …' : ''}`);
   }
@@ -520,7 +573,9 @@ export function formatReviewSummary(input: {
   if (aiCount > 0) attention.push(`${aiCount} AI suggestion(s) need validation against the code and tests.`);
   const failedChecks = input.checks.filter((check) => ['failure', 'timed_out', 'action_required', 'startup_failure'].includes(check.conclusion ?? ''));
   if (failedChecks.length > 0) attention.push(`${failedChecks.length} existing check(s) did not pass: ${failedChecks.slice(0, 5).map((check) => check.name).join(', ')}.`);
-  if (!input.aiStatus.used && input.aiStatus.enabled) attention.push('AI analysis was unavailable; deterministic results are complete for the tools that ran, but AI review is missing.');
+  if (input.changedFiles === 0) attention.push('No changed files were returned for this pull request; no implementation review was performed.');
+  else if (input.aiStatus.skipped && input.aiStatus.enabled) attention.push(`AI analysis was skipped (${sanitizeModelText(input.aiStatus.detail ?? 'stage did not run', 200)}); deterministic results cover only the tools that ran.`);
+  else if (!input.aiStatus.used && input.aiStatus.enabled) attention.push('AI analysis was unavailable; deterministic results are complete for the tools that ran, but AI review is missing.');
   const failedTools = input.toolStatuses.filter((tool) => tool.status === 'failed');
   if (failedTools.length > 0) attention.push(`Analysis tool failure(s): ${failedTools.map((tool) => tool.name).join(', ')}.`);
   if (attention.length === 0) attention.push('No extra human attention flags beyond the findings above.');

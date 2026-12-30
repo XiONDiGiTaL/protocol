@@ -16,7 +16,7 @@ export class ConfigError extends Error {
   }
 }
 
-export type AIOperationName = 'review' | 'issues' | 'intelligence' | 'push';
+export type AIOperationName = 'review' | 'issues' | 'intelligence' | 'push' | 'triage';
 
 export interface AIOperationConfig {
   enabled: boolean;
@@ -112,6 +112,7 @@ export interface ProtocolConfig {
     enabled: boolean;
     log_level: 'debug' | 'info' | 'warn' | 'error';
   };
+  repository_guidance: string;
   pull_requests: {
     enabled: boolean;
     review: {
@@ -151,6 +152,14 @@ export interface ProtocolConfig {
       max_labels: number;
       max_issue_age_minutes: number;
       max_issue_chars: number;
+    };
+    triage: {
+      enabled: boolean;
+      max_context_files: number;
+      context_char_budget: number;
+      max_comments: number;
+      max_issue_chars: number;
+      max_related_items: number;
     };
     labels: Record<string, LabelConfig>;
   };
@@ -192,6 +201,7 @@ export function defaultConfig(): ProtocolConfig {
       enabled: true,
       log_level: 'info'
     },
+    repository_guidance: '',
     pull_requests: {
       enabled: true,
       review: {
@@ -234,7 +244,8 @@ export function defaultConfig(): ProtocolConfig {
           review: { enabled: true },
           issues: { enabled: true },
           intelligence: { enabled: true },
-          push: { enabled: true }
+          push: { enabled: true },
+          triage: { enabled: true }
         }
       }
     },
@@ -265,6 +276,14 @@ export function defaultConfig(): ProtocolConfig {
         max_labels: 3,
         max_issue_age_minutes: 1_440,
         max_issue_chars: 12_000
+      },
+      triage: {
+        enabled: true,
+        max_context_files: 12,
+        context_char_budget: 80_000,
+        max_comments: 30,
+        max_issue_chars: 20_000,
+        max_related_items: 10
       },
       labels: {
         crash: { description: 'Application crashes or terminates unexpectedly', broad: false },
@@ -441,6 +460,7 @@ export function validateConfig(raw: unknown): ProtocolConfig {
     [
       'version',
       'general',
+      'repository_guidance',
       'pull_requests',
       'push_analysis',
       'issues',
@@ -465,6 +485,16 @@ export function validateConfig(raw: unknown): ProtocolConfig {
     config.general.log_level,
     ['debug', 'info', 'warn', 'error']
   );
+
+  if (root.repository_guidance !== undefined) {
+    if (typeof root.repository_guidance !== 'string') {
+      fail('repository_guidance', 'must be a string');
+    }
+    if (root.repository_guidance.length > 12_000) {
+      fail('repository_guidance', 'must be 12000 characters or fewer');
+    }
+    config.repository_guidance = root.repository_guidance.trim();
+  }
 
   const pr = section(root.pull_requests, 'pull_requests');
   rejectUnknown(pr, ['enabled', 'review', 'ai'], 'pull_requests');
@@ -813,8 +843,8 @@ export function validateConfig(raw: unknown): ProtocolConfig {
   );
 
   const operations = section(ai.operations, 'pull_requests.ai.operations');
-  rejectUnknown(operations, ['review', 'issues', 'intelligence', 'push'], 'pull_requests.ai.operations');
-  for (const operationName of ['review', 'issues', 'intelligence', 'push'] as const) {
+  rejectUnknown(operations, ['review', 'issues', 'intelligence', 'push', 'triage'], 'pull_requests.ai.operations');
+  for (const operationName of ['review', 'issues', 'intelligence', 'push', 'triage'] as const) {
     const path = `pull_requests.ai.operations.${operationName}`;
     const rawOperation = operations[operationName];
     if (rawOperation === undefined) continue;
@@ -992,7 +1022,7 @@ export function validateConfig(raw: unknown): ProtocolConfig {
   );
 
   const issues = section(root.issues, 'issues');
-  rejectUnknown(issues, ['enabled', 'triggers', 'existing_issues', 'classification', 'labels'], 'issues');
+  rejectUnknown(issues, ['enabled', 'triggers', 'existing_issues', 'classification', 'triage', 'labels'], 'issues');
   config.issues.enabled = booleanAt(issues.enabled, 'issues.enabled', true);
   const triggers = configStringArray(issues.triggers, 'issues.triggers', ['opened']);
   if (triggers.length !== 1 || triggers[0] !== 'opened') {
@@ -1078,6 +1108,53 @@ export function validateConfig(raw: unknown): ProtocolConfig {
     12_000,
     500,
     50_000,
+    true
+  );
+  const triage = section(issues.triage, 'issues.triage');
+  rejectUnknown(
+    triage,
+    ['enabled', 'max_context_files', 'context_char_budget', 'max_comments', 'max_issue_chars', 'max_related_items'],
+    'issues.triage'
+  );
+  config.issues.triage.enabled = booleanAt(triage.enabled, 'issues.triage.enabled', true);
+  config.issues.triage.max_context_files = numberAt(
+    triage.max_context_files,
+    'issues.triage.max_context_files',
+    12,
+    1,
+    40,
+    true
+  );
+  config.issues.triage.context_char_budget = numberAt(
+    triage.context_char_budget,
+    'issues.triage.context_char_budget',
+    80_000,
+    4_000,
+    300_000,
+    true
+  );
+  config.issues.triage.max_comments = numberAt(
+    triage.max_comments,
+    'issues.triage.max_comments',
+    30,
+    0,
+    100,
+    true
+  );
+  config.issues.triage.max_issue_chars = numberAt(
+    triage.max_issue_chars,
+    'issues.triage.max_issue_chars',
+    20_000,
+    1_000,
+    60_000,
+    true
+  );
+  config.issues.triage.max_related_items = numberAt(
+    triage.max_related_items,
+    'issues.triage.max_related_items',
+    10,
+    1,
+    30,
     true
   );
   if (issues.labels !== undefined) {

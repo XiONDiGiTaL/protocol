@@ -878,7 +878,8 @@ export async function runPush(options: RunPushOptions): Promise<RunPushResult> {
         previousFindings: previousState?.findings.filter((item) => item.status === 'open') ?? [],
         toolStatuses,
         categories: [...CATEGORIES],
-        contextCharBudget: config.pull_requests.review.context_char_budget
+        contextCharBudget: config.pull_requests.review.context_char_budget,
+        repositoryGuidance: config.repository_guidance
       },
       ...(options.secrets ? { secrets: options.secrets } : {}),
       ...(options.apiKeyInput ? { apiKeyInput: options.apiKeyInput } : {}),

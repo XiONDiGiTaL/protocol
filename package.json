@@ -13,6 +13,7 @@
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs",
+    "test:live:nvidia": "tsc -p tsconfig.live.json && node dist-live/scripts/live-nvidia.js",
     "check": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {

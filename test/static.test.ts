@@ -239,6 +239,26 @@ test('Semgrep integration parses JSON results without exposing runtime tokens', 
   assert.equal(calls[1]?.env?.OPENROUTER_API_KEY, undefined);
   assert.equal(calls[1]?.env?.NVIDIA_API_KEY, undefined);
   assert.ok(calls[1]?.args.includes('--metrics=off'));
+  const configIndex = calls[1]?.args.indexOf('--config') ?? -1;
+  assert.equal(calls[1]?.args[configIndex + 1], 'p/default');
+  assert.equal(calls[1]?.args.includes('auto'), false);
+});
+
+test('Semgrep failures include bounded stderr diagnostics', async () => {
+  const runner: ProcessRunner = async (_command, args) => {
+    if (args.includes('--version')) return { stdout: '1.190.0', stderr: '', exitCode: 0 };
+    return { stdout: '', stderr: 'Cannot reach registry\n'.repeat(80), exitCode: 2 };
+  };
+  const result = await runSemgrep({
+    files: [{ path: 'src/app.ts', content: 'const x = 1;' }],
+    config: 'p/default',
+    timeoutMs: 5_000,
+    runner
+  });
+  assert.equal(result.status.status, 'failed');
+  assert.match(result.status.detail ?? '', /exit 2/);
+  assert.match(result.status.detail ?? '', /Cannot reach registry/);
+  assert.ok((result.status.detail ?? '').length < 420);
 });
 
 test('Semgrep is skipped cleanly when it is not installed', async () => {

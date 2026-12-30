@@ -102,10 +102,11 @@ export interface RunReviewResult {
   reactions?: ReviewReactionResult;
 }
 
-function emptyAIStatus(config: ProtocolConfig, detail: string): AIStatus {
+function emptyAIStatus(config: ProtocolConfig, detail: string, skipped = false): AIStatus {
   return {
     enabled: isOperationEnabled(config.pull_requests.ai, 'review'),
     used: false,
+    ...(skipped ? { skipped: true } : {}),
     detail,
     providers: []
   };
@@ -215,6 +216,9 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
 
   const incompleteReasons = [...earlyIncompleteReasons, ...context.incompleteReasons];
   const blockedReasons = [...earlyBlockedReasons, ...context.blockedReasons];
+  if (files.length === 0 && earlyBlockedReasons.length === 0) {
+    incompleteReasons.push('No changed files were returned for this pull request; no code or AI review was performed.');
+  }
   const toolStatuses: ToolStatus[] = [];
   const deterministicRaw: RawFinding[] = [];
   const completeness: AnalysisCompleteness = {
@@ -330,8 +334,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
   let aiSummary = '';
   let aiFindings: Finding[] = [];
   if (context.diff.list.length === 0) {
-    aiStatus = emptyAIStatus(config, 'No changed files to analyze.');
-    toolStatuses.push({ name: 'ai-review', status: 'skipped', detail: 'No changed files to analyze.' });
+    aiStatus = emptyAIStatus(config, 'No applicable changed files to analyze.', true);
+    toolStatuses.push({ name: 'ai-review', status: 'skipped', detail: 'No applicable changed files to analyze.' });
   } else {
     const aiManager =
       options.aiManager ??
@@ -356,7 +360,8 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
         checks: context.checks,
         categories: config.pull_requests.review.categories,
         minConfidence: config.pull_requests.ai.min_confidence,
-        contextCharBudget: config.pull_requests.review.context_char_budget
+        contextCharBudget: config.pull_requests.review.context_char_budget,
+        repositoryGuidance: config.repository_guidance
       },
       ...(options.secrets ? { secrets: options.secrets } : {}),
       ...(options.apiKeyInput ? { apiKeyInput: options.apiKeyInput } : {}),
@@ -525,7 +530,12 @@ export async function runReview(options: RunReviewOptions): Promise<RunReviewRes
     blockedReasons,
     headRepositoryNotes: context.headRepositoryNotes,
     securitySensitiveChanges: context.securitySensitiveChanges,
-    skippedBinaryFiles: context.skippedBinaryFiles
+    skippedBinaryFiles: context.skippedBinaryFiles,
+    repository: `${owner}/${repo}`,
+    pullNumber: prNumber,
+    changedFiles: files.length,
+    retrievedFiles: context.changedContents.size,
+    analyzedFiles: activeChangedFiles.length
   };
   let reviewBody = formatReviewSummary({ ...baseSummaryInput, reviewEvent });
 

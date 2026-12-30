@@ -26,10 +26,11 @@ PRØTOCOL reviews pull requests, classifies newly opened issues, and turns revie
 
 There is no hosted service, database, dashboard server, local installation, credit balance, or mandatory paid AI subscription. PRØTOCOL uses GitHub-native APIs for pull requests, reviews, check runs, labels, issues, and comments.
 
-It addresses three common maintenance problems:
+It addresses four common maintenance problems:
 
 - **Review coverage:** pull requests receive deterministic security and code checks, optional AI review, actionable inline findings, and a review check that can enforce a severity policy.
-- **Issue triage:** newly opened issues are classified against the repository's own labels, without touching existing issues or removing maintainer-applied labels.
+- **Issue classification:** newly opened issues are classified against the repository's own labels, without touching existing issues or removing maintainer-applied labels.
+- **Issue triage:** issues can be investigated by a read-only workflow that retrieves repository context, evaluates proposed fixes, verifies references, selects an explicit outcome, and writes an evidence-based report without modifying the issue.
 - **Repository awareness:** recurring defects, repeated findings, unresolved risks, and related issues and pull requests are summarized into a periodic intelligence report.
 
 Deterministic analysis always runs, even when AI is unavailable. AI review is optional. Issue classification requires AI; when no provider is available, PRØTOCOL applies no labels and does not guess.
@@ -68,13 +69,15 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **Resolution tracking and regressions** — Included. Resolved findings are recorded when a complete analysis no longer reports them; a resolved finding that returns in a later commit is marked as a regression.
 - **Review policies** — Included. Supports `comment`, `approve_when_clean`, and `request_changes`, with a safe fallback to `COMMENT` if GitHub rejects a policy event. `reactions.review_decisions` adds explicit comment-only, approve-when-clean, and high-severity request-changes controls without duplicating decisions for the same commit or approving PRØTOCOL's own PRs.
 - **Review reactions and persistent summary** — Included. Keeps one PRØTOCOL summary comment with a ✅/❌/⚠️ status badge, adds an in-progress 👀 reaction, then replaces only PRØTOCOL's own previous reaction with the final status. Human reactions are never modified. GitHub's API has only eight native reaction contents, so semantic aliases map to supported reactions as documented in [docs/CONFIGURATION.md](docs/CONFIGURATION.md#reactions).
-- **AI review suggestions** — Optional (`pull_requests.ai.enabled`). AI findings are clearly labeled as unconfirmed suggestions and validated against the diff before posting.
-- **Free AI inference engine** — Included. A central provider manager routes PR review, inline finding explanations, issue classification, and repository intelligence through free hosted providers. OpenRouter (`openrouter/free` or discovered free models), Groq (known free-tier candidates), and NVIDIA (known free-endpoint candidates) are supported, with strict free-only enforcement, provider priority, provider-specific and per-operation models, bounded retries and backoff, timeouts, provider health tracking, safe result caching, and bounded concurrency. Paid models are blocked and no GitHub Models dependency exists.
+- **AI review suggestions**: Optional (`pull_requests.ai.enabled`). AI findings are clearly labeled as unconfirmed suggestions, require evidence, and are validated against changed file paths and line bounds before posting. AI review never approves or merges a pull request.
+- **Free AI inference engine**: Included. A central provider manager routes PR review, inline finding explanations, push analysis, issue classification, issue triage, and repository intelligence through free hosted providers. OpenRouter (`openrouter/free` or discovered free models), Groq (known free-tier candidates), NVIDIA NIM (known Free Endpoint candidates, default `nvidia/nemotron-3.5-lightning-30b-a3b`), and confirmed custom endpoints are supported, with strict free-only enforcement, provider priority, provider-specific and per-operation models, bounded retries and backoff, timeouts, provider health tracking, safe result caching, and bounded concurrency. Paid and partner-only models are blocked and no GitHub Models dependency exists.
+- **Transparent AI status**: Included. Reports distinguish `completed with findings`, `completed with no findings`, `skipped`, `disabled`, `unavailable`, and `failed`, show provider and model identity, and count verified deterministic findings separately from unverified AI suggestions. Zero changed files, failed diff retrieval, unsupported files, and missing credentials are never reported as a successful review.
 - **False-positive fingerprints** — Optional. Suppress known findings through `false_positive_fingerprints` without removing their history.
 - **Existing checks** — Included. Reads existing check runs on the pull request commit and reports their status. PRØTOCOL does not execute repository test scripts or other untrusted PR code.
 
 ### Issue Intelligence
 
+- **Read-only issue triage**: Optional (`issues.triage.enabled` and `pull_requests.ai.operations.triage.enabled`). Runs the seven stages: intake, classification, repository investigation (tree, ranked source files, comments, related issues and pull requests, recent commits), AI evaluation, independent verification, outcome selection, and reporting. It evaluates contributor-proposed fixes, checks whether functionality already exists, labels AI reasoning as unverified, validates file and line references, and produces one of nine outcomes plus a Markdown report. It never closes, relabels, edits, or comments on an issue, and it never claims tests or builds were run.
 - **Classification of newly opened issues only** — Included. The workflow subscribes only to `issues.opened`, and the action enforces the event, action, issue age, and duplicate guards again before any write.
 - **Repository-aware label discovery** — Included. Reads the repository's existing labels and prefers exact existing labels. Configured labels guide eligibility and descriptions.
 - **Confidence-based classification** — Included. High-confidence matches apply labels; medium confidence can apply one unambiguous broad existing label; low confidence applies nothing.
@@ -84,7 +87,7 @@ Free inference options are supported through OpenRouter free models, Groq free-t
 - **No automatic historical backfilling** — Included. Issues that existed before PRØTOCOL was installed are never scanned, classified, or relabeled.
 - **Missing label handling** — Included. Missing labels are reported and not applied by default. Creating configured missing labels requires explicit `create_missing_labels: true` and a high-confidence match.
 - **Classification comment** — Optional (`post_comment`). Posts a short explanation when labels are applied. It does not claim the issue is diagnosed or resolved.
-- **AI requirement** — Included behavior. Issue classification uses AI and applies no labels when no provider is available.
+- **AI requirement**: Included behavior. Issue classification uses AI and applies no labels when no provider is available. Read-only triage uses the same provider manager; when AI is unavailable it reports the unavailable status and still lists retrieved deterministic context without inventing an outcome.
 - **Issue reactions** — Optional (`reactions.issues.enabled`). Newly opened issues get an in-progress 👀 reaction and then ✅ or ⚠️ for classified or uncertain outcomes. PRØTOCOL never uses ❌ to reject a bug report and never modifies existing issue reactions.
 
 ### Repository Intelligence
@@ -107,24 +110,28 @@ flowchart LR
     EV["GitHub Events<br/>pull_request · issues.opened<br/>schedule · workflow_dispatch"] --> ACT["PRØTOCOL GitHub Action<br/>dist/action.cjs · Node 24"]
     ACT --> PRI["PR Intelligence"]
     ACT --> ISS["Issue Intelligence"]
+    ACT --> TRI["Issue Triage (read-only)"]
     ACT --> RPI["Repository Intelligence"]
 
     PRI --> API["GitHub APIs"]
     ISS --> API
+    TRI --> API
     RPI --> API
 
     API --> OUT["Review comments, reactions and check runs<br/>Issue labels<br/>Repository reports"]
 
     PRI --> DET["Deterministic checks<br/>secrets · patterns · Semgrep · OSV"]
-    PRI -.->|optional free AI review| AI["Free AI Provider Manager<br/>OpenRouter · Groq · confirmed custom"]
+    PRI -.->|optional free AI review| AI["Free AI Provider Manager<br/>NVIDIA NIM · OpenRouter · Groq · confirmed custom"]
     ISS -.->|required for labels| AI
+    TRI -.->|optional read-only AI investigation| AI
     RPI -.->|optional free AI insights| AI
 ```
 
-The three subsystems are independent:
+The four subsystems are independent:
 
-- **PR Intelligence** (`src/review.ts`) evaluates changed files, runs deterministic checks, optionally requests AI review, reconciles findings with stored history, and posts inline comments, a review summary, and a check run.
+- **PR Intelligence** (`src/review.ts`) evaluates changed files, runs deterministic checks, optionally requests AI review with repository guidance and retrieved context, reconciles findings with stored history, and posts inline comments, a review summary, and a check run.
 - **Issue Intelligence** (`src/issues.ts`) handles only newly opened issues, selects labels deterministically from validated AI suggestions, and optionally adds labels and a classification comment.
+- **Issue Triage** (`src/triage.ts`) performs read-only issue investigation, retrieves targeted repository context, calls `src/ai/triage.ts`, independently verifies references, and writes `triage-report.md` and a step summary. It has no write path.
 - **Repository Intelligence** (`src/intelligence.ts`) reads recent repository data and PRØTOCOL markers, then writes a report without modifying existing issues.
 
 Key design points:
@@ -403,6 +410,7 @@ Main settings:
 | Section | Purpose |
 | --- | --- |
 | `general` | Global enable switch and log level (`debug`, `info`, `warn`, `error`). |
+| `repository_guidance` | Optional trusted project background (up to 12000 characters) included in AI review, push, classification, and triage prompts, for example architecture and Windows/Linux parity notes. |
 | `pull_requests.review` | Review categories, minimum severity, duplicate suppression, false-positive fingerprints, policy, check threshold, inline comment limit, context budgets, and static check toggles. |
 | `pull_requests.ai` | Shared free AI provider manager settings: enable switch, provider order (`priority` or legacy `provider`/`fallback`), provider-specific models (`providers`), locked `free_only`, retry/timeout/backoff and structured-output limits, context and token limits, concurrency, cache, fallback behavior, and per-operation settings (`operations.review`, `operations.issues`, `operations.intelligence`). `allow_paid_models: true` is rejected. |
 | `issues` | Enable switch; classification thresholds (`minimum_confidence`, `medium_confidence`), multi-label and missing-label behavior, optional comment, and label descriptions/broad flags. `triggers` accepts only `[opened]`; `existing_issues.modify`, `backfill`, and `reclassify` must remain `false`. |
@@ -626,7 +634,7 @@ Use clear, focused commit messages and the repository's identity conventions. Do
 - Issue Intelligence: newly opened issue classification only, existing-label preference, confidence thresholds, optional multi-label and comment support, optional configured label creation, and strict no-escalation guards for existing issues.
 - Repository Intelligence: recurring issue and review patterns, unresolved findings, relationships, regressions, step summary, report file, and artifact upload through templates.
 - Reusable workflows, single-workflow template, trusted `pull_request_target` lanes for all pull requests, and full documentation.
-- Automated tests (`npm run check`) and live GitHub Actions verification of deterministic PR review, event triggers, issue guards, and intelligence reporting. Live AI provider inference is not verified in this repository because no provider key is stored here.
+- Automated tests (`npm run check`) use local fake GitHub, AI, and OSV servers; routine CI never calls a live AI provider. Live NVIDIA NIM connectivity, authentication, and structured response validation are covered by the explicit opt-in `npm run test:live:nvidia` script, which reads a key from the environment or a local key file and is never part of `npm test`.
 
 ### Planned and exploratory — not in v1.0.0
 

@@ -394,6 +394,34 @@ export class GitHubClient {
     return { sha, parents, message, files: [...fileMap.values()], truncated };
   }
 
+  async listCommits(
+    owner: string,
+    repo: string,
+    options: { perPage?: number; sha?: string } = {}
+  ): Promise<RelatedCommit[]> {
+    const raw = await this.request<Array<Record<string, unknown>>>(
+      'GET',
+      `/repos/${owner}/${repo}/commits`,
+      {
+        query: {
+          per_page: Math.min(Math.max(options.perPage ?? 30, 1), 100),
+          ...(options.sha ? { sha: options.sha } : {})
+        }
+      }
+    );
+    if (!Array.isArray(raw)) return [];
+    const commits: RelatedCommit[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as Record<string, unknown>;
+      const commit = record.commit && typeof record.commit === 'object' ? (record.commit as Record<string, unknown>) : {};
+      const sha = typeof record.sha === 'string' ? record.sha : '';
+      if (!sha) continue;
+      commits.push({ sha, message: String(commit.message ?? '') });
+    }
+    return commits;
+  }
+
   async getPullRequest(owner: string, repo: string, number: number): Promise<PullRequestInfo> {
     return this.request<PullRequestInfo>('GET', `/repos/${owner}/${repo}/pulls/${number}`);
   }

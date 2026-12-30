@@ -4,13 +4,13 @@ PRØTOCOL installs as GitHub Actions workflows. There is no hosted service or lo
 
 ## Recommended install (all pull requests)
 
-Use [`templates/protocol.yml`](../templates/protocol.yml) for a single workflow, or the reusable callers:
+Use [`templates/protocol.yml`](../templates/protocol.yml) for a single workflow with review, classification, read-only triage, intelligence, and push jobs, or the reusable callers:
 
 - [`templates/protocol-review.yml`](../templates/protocol-review.yml)
 - [`templates/protocol-issues.yml`](../templates/protocol-issues.yml)
 - [`templates/protocol-intelligence.yml`](../templates/protocol-intelligence.yml)
 
-These templates:
+The single workflow template includes a read-only triage job with `workflow_dispatch` inputs `mode: triage`, `issue_number`, and optional `ai_provider` and `ai_model` overrides. These templates:
 
 - subscribe the review job to `pull_request_target` (`opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested`), plus `push` to `main` (single workflow template), `issues.opened`, `schedule`, and `workflow_dispatch` as appropriate;
 - never check out or execute pull request code;
@@ -195,9 +195,10 @@ The explicit [`templates/protocol-review-target.yml`](../templates/protocol-revi
 | --- | --- | --- |
 | `pull_request_target` `opened`, `reopened`, `synchronize`, `ready_for_review`, `converted_to_draft`, `review_requested` | Review | Runs when the fetched pull request's base repository is the target repository, regardless of head repository, author, or draft state. Public repositories require the Actions event policy above. Unsupported actions (for example `closed`) are skipped by the action even if subscribed. |
 | `push` to `main` | Push | Analyzes the pushed `before..after` range through the GitHub API and writes one `PRØTOCOL / Push Analysis` check run. Never checks out or executes the pushed commit. |
-| `workflow_dispatch` | Review | Requires `pr_number`; optional `force` re-reviews the same commit. |
+| `workflow_dispatch` | Review | Requires `pr_number`; optional `force` re-reviews the same commit. Optional `ai_provider` and `ai_model` inputs can override the primary provider and model for a manual run when the workflow exposes them. |
 | `issues.opened` | Issues | Classifies only the newly opened issue. Editing, reopening, labeling, assigning, or closing never triggers classification. |
-| `schedule`, `workflow_dispatch` | Intelligence | Generates the repository report. |
+| `issues.opened`, `workflow_dispatch` | Triage | Read-only issue investigation. Manual triage requires `issue_number`. It writes a report and step summary, never modifies the issue, and uses only read permissions. |
+| `schedule`, `workflow_dispatch` | Intelligence | Generates the repository report. Provider secrets can be passed so AI insights run when available; deterministic sections still run without them. |
 
 ## Review outcomes and checks
 
@@ -206,13 +207,15 @@ PRØTOCOL reports one of four analysis outcomes:
 - `passed` — all configured required checks ran and no finding met the failure threshold. A green check does not mean PRØTOCOL approved the pull request or that unexecuted repository tests passed.
 - `failed` — at least one confirmed finding met `fail_check_on`; the check conclusion is `failure`.
 - `blocked` — an environmental or permission limitation prevented required head content or analysis; the check conclusion is `neutral` and the summary explains what was blocked.
-- `incomplete` — analysis limits, tool failures (such as enabled Semgrep when the binary is missing), or an unavailable enabled AI provider left analysis incomplete; the check conclusion is `neutral` and the summary explains what was not verified.
+- `incomplete` - analysis limits, tool failures (such as enabled Semgrep when the binary is missing), an unavailable enabled AI provider, or a pull request with no changed files left analysis incomplete; the check conclusion is `neutral` and the summary explains what was not verified.
 
 Draft pull requests use the same analysis and reporting but are marked as drafts, never receive `APPROVE`, and can be re-reviewed when their draft state changes. Review state records the draft flag so `converted_to_draft` and `ready_for_review` events can run a fresh evaluation while ordinary duplicate events remain suppressed. A new head SHA always triggers a fresh evaluation. PRØTOCOL re-fetches and validates the pull request before any write; if the head SHA or draft state changed during analysis, no stale results are published.
 
 ## AI provider secrets
 
-The workflow templates pass optional free-provider secrets to the action through environment variables: `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, and `PROTOCOL_AI_API_KEY`, plus an optional `AI_API_KEY` input for the first provider. Add them as repository or organization secrets. PRØTOCOL never commits keys, never sends the GitHub token to AI providers, and uses free-only provider selection. Free quotas and model availability are controlled by the providers. Pull request code never receives these secrets; only the trusted pinned action process reads them for approved AI calls. See [PROVIDERS.md](PROVIDERS.md) for key setup, provider priority, free-model rules, and failure behavior.
+The workflow templates pass optional free-provider secrets to the action through environment variables: `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `NVIDIA_API_KEY`, and `PROTOCOL_AI_API_KEY`, plus an optional `AI_API_KEY` input for the first provider. Add them as repository or organization secrets. PRØTOCOL never commits keys, never sends the GitHub token to AI providers, and uses free-only provider selection. Free quotas and model availability are controlled by the providers. Pull request code never receives these secrets; only the trusted pinned action process reads them for approved AI calls. For NVIDIA NIM, set `NVIDIA_API_KEY` and configure `provider: nvidia` plus a verified Free Endpoint model in `.github/protocol.yml`; see [PROVIDERS.md](PROVIDERS.md) for model choices, endpoint configuration, and free-only rules.
+
+A dedicated read-only triage job needs only `contents: read`, `issues: read`, and `pull-requests: read` permissions. It should receive the same provider environment variables as other AI jobs and upload `.protocol-state/triage-report.md` as an artifact. Because triage never writes to issues, it does not need `issues: write` and cannot close, relabel, edit, or comment on an issue. Manual triage runs use `gh workflow run protocol.yml --ref <branch> -f mode=triage -f issue_number=<number>`. The single workflow template and the EmblemWeave workflow expose these inputs.
 
 GitHub App secrets (`PROTOCOL_APP_ID` and `PROTOCOL_APP_PRIVATE_KEY`) are separate from AI provider secrets. The private key is used only by the token step, never by the AI provider manager.
 

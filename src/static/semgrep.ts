@@ -137,9 +137,12 @@ export async function runSemgrep(input: {
       return { findings: [], status: { name: 'semgrep', status: 'skipped', detail: 'No safe files to scan.' } };
     }
 
+    // Semgrep's "auto" config refuses to run when metrics are off. Use the
+    // explicit default ruleset instead so PRØTOCOL keeps metrics disabled.
+    const resolvedConfig = input.config.trim().toLowerCase() === 'auto' ? 'p/default' : input.config;
     const result = await runner(
       binary,
-      ['--json', '--quiet', '--metrics=off', '--disable-version-check', '--config', input.config, '.'],
+      ['--json', '--quiet', '--metrics=off', '--disable-version-check', '--config', resolvedConfig, '.'],
       { cwd: workspace, env, timeoutMs: input.timeoutMs }
     );
     if (result.error && result.exitCode === null && !result.stdout.trim()) {
@@ -149,12 +152,13 @@ export async function runSemgrep(input: {
       };
     }
     if (!result.stdout.trim()) {
+      const stderrDetail = truncate(result.stderr.replace(/\s+/g, ' ').trim(), 300);
       return {
         findings: [],
         status: {
           name: 'semgrep',
           status: 'failed',
-          detail: `Semgrep produced no JSON output (exit ${result.exitCode ?? 'unknown'}).`
+          detail: `Semgrep produced no JSON output (exit ${result.exitCode ?? 'unknown'}).${stderrDetail ? ` ${stderrDetail}` : ''}`
         }
       };
     }

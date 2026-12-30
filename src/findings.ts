@@ -10,7 +10,7 @@ import {
   type ReviewStateFinding,
   type Severity
 } from './types.js';
-import { normalizeWhitespace, sha256, truncate } from './util.js';
+import { normalizeWhitespace, redactSensitiveText, sha256, truncate } from './util.js';
 
 export interface AnalysisCompleteness {
   ai: boolean;
@@ -59,17 +59,24 @@ export function finalizeFinding(raw: RawFinding, options: FinalizeOptions): Find
   if (!file) return null;
   if (!Number.isInteger(raw.line) || raw.line <= 0) return null;
 
+  const anchorText = normalizedAnchorText({ ...raw, path }, options);
+  const evidence =
+    raw.evidence?.trim() ||
+    (raw.source === 'ai'
+      ? truncate(redactSensitiveText(anchorText.trim(), []), 600)
+      : raw.ruleId
+        ? `Matched rule \`${raw.ruleId}\` at the validated line.`
+        : 'Matched changed code at the validated line.');
   const normalized: RawFinding = {
     ...raw,
     path,
     line: raw.line,
     ...(raw.endLine !== undefined ? { endLine: raw.endLine } : {}),
+    evidence,
+    classification: raw.classification ?? (raw.source === 'deterministic' ? 'confirmed' : 'advisory'),
+    verification: raw.verification ?? (raw.source === 'deterministic' ? 'verified' : 'unverified'),
     confidence: Math.max(0, Math.min(1, raw.confidence))
   };
-  const beforeLine = file.status === 'removed' ? file.deletedLines : file.newLineToText;
-  void beforeLine;
-
-  const anchorText = normalizedAnchorText(normalized, options);
   const fingerprint = computeFingerprint(normalized, anchorText);
   return {
     ...normalized,
@@ -137,6 +144,8 @@ function stateFindingFromFinding(
   regression = false
 ): ReviewStateFinding {
   return {
+    ...(finding.classification ? { classification: finding.classification } : {}),
+    ...(finding.verification ? { verification: finding.verification } : {}),
     fingerprint: finding.fingerprint,
     source: finding.source,
     category: finding.category,
